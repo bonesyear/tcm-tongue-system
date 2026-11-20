@@ -16,8 +16,10 @@ pip install -r web/requirements.txt
 启动：
 
 ```bash
-python web/app.py
+python scripts/start_web.py
 ```
+
+固定入口会从脚本位置解析仓库根，未显式设置 `TCM_DATA_ROOT` 时以仓库根作为数据目录，因此可从任意工作目录启动；已有 `TCM_DATA_ROOT` 环境变量时仍优先使用其绝对路径。直接运行 `python web/app.py` 的原有方式也可用。
 
 浏览器打开 **http://127.0.0.1:8600**。常用参数：
 

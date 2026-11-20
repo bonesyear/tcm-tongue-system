@@ -326,6 +326,7 @@
     <div class="fields">
       {% for f in g.fields %}
       <div class="field-row{% if f.review %} review{% endif %}" data-dim="{{ dim.key }}" data-ind="{{ f.ind }}"
+           data-methods='{{ f.methods | tojson | forceescape }}'
            {% if f.opts %}data-opts='{{ f.opts | tojson | forceescape }}'{% endif %}
            {% if f.gloss %}data-gloss='{{ f.gloss | tojson | forceescape }}'{% endif %}>
         <span class="k"{% if f.kgloss %} title="{{ f.kgloss }}"{% endif %}>{{ f.k }}{% if f.review %}<i class="rv" title="{{ f.review }}"></i>{% endif %}</span>
@@ -397,7 +398,7 @@
     <h2>国标体质评估</h2>
     <span class="tag">GB/T 46939—2025</span>
     <span class="spacer"></span>
-    <a class="btn btn-subtle btn-sm" href="/wizard">进入评估</a>
+    <a class="btn btn-subtle btn-sm" href="/wizard?constitution=open&return_date={{ r.date }}">进入评估</a>
   </div>
   {% if ca.status == "unassessed" %}
   <p class="muted">尚未进行国标体质评估；不从旧17项问答、六经或四证结果推导。</p>
@@ -799,15 +800,19 @@
       var actionCell = btn.parentElement;
       vSpan.replaceChildren();
       actionCell.replaceChildren();
-      var opts = null, gloss = {};
+      var opts = null, gloss = {}, methods = [];
       try {
         opts = row.dataset.opts ? JSON.parse(row.dataset.opts) : null;
         gloss = row.dataset.gloss ? JSON.parse(row.dataset.gloss) : {};
+        methods = row.dataset.methods ? JSON.parse(row.dataset.methods) : [];
       } catch (e) {
         opts = null;  // 属性损坏时回落自由文本，不卡在清空态
+        methods = [];
       }
       var selected = null;
       var input = null;
+      var methodSelect = null;
+      var exposedInput = null;
       if (opts) {
         var chipBox = document.createElement("div");
         chipBox.className = "row wrap";
@@ -847,6 +852,39 @@
         oldLabel.replaceWith(label);
         vSpan.appendChild(input);
       }
+      if (methods.length && methods.indexOf("manual") === -1) {
+        var methodLabel = document.createElement("label");
+        methodLabel.className = "row wrap";
+        methodLabel.style.gap = "6px";
+        methodLabel.htmlFor = "correction-method-" + row.dataset.dim + "-" + row.dataset.ind;
+        methodLabel.appendChild(document.createTextNode("采集方式"));
+        methodSelect = document.createElement("select");
+        methodSelect.id = methodLabel.htmlFor;
+        var methodLabels = {
+          photo: "照片复核", video: "视频/动态观察", inquiry: "问诊/自陈",
+          self_report: "本人自陈", palpation: "人工触诊", measurement: "有比例尺测量"
+        };
+        methods.forEach(function (method) {
+          var option = document.createElement("option");
+          option.value = method;
+          option.textContent = methodLabels[method] || method;
+          methodSelect.appendChild(option);
+        });
+        methodLabel.appendChild(methodSelect);
+        vSpan.appendChild(methodLabel);
+      }
+      if (row.dataset.ind === "lower_lid") {
+        var exposedLabel = document.createElement("label");
+        exposedLabel.className = "row wrap";
+        exposedLabel.style.gap = "6px";
+        exposedLabel.htmlFor = "lid-exposed";
+        exposedInput = document.createElement("input");
+        exposedInput.type = "checkbox";
+        exposedInput.id = "lid-exposed";
+        exposedLabel.appendChild(exposedInput);
+        exposedLabel.appendChild(document.createTextNode("已暴露下睑结膜"));
+        vSpan.appendChild(exposedLabel);
+      }
       var saveBtn = document.createElement("button");
       saveBtn.type = "button";
       saveBtn.className = "btn btn-primary btn-sm";
@@ -873,6 +911,16 @@
         clearBtn.disabled = true;
         var payload = {dim: row.dataset.dim, indicator: row.dataset.ind, action: action};
         if (action === "set") payload.value = opts ? selected : input.value;
+        if (methodSelect) payload.method = methodSelect.value;
+        if (action === "set" && exposedInput) {
+          if (!exposedInput.checked) {
+            alertBox("保存下睑颜色前请勾选“已暴露下睑结膜”", true);
+            saveBtn.disabled = false;
+            clearBtn.disabled = false;
+            return;
+          }
+          payload.evidence = {exposed: exposedInput.checked};
+        }
         try {
           var resp = await fetch("/record/" + RECORD_DATE + "/field", {
             method: "POST",

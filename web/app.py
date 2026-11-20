@@ -782,7 +782,8 @@ def create_app(env_file: str | None = None,
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "请求体必须为对象"}), 400
         action = body.get("action")
-        if action not in {"answer", "unanswered", "clear_answer", "gender", "skip", "clear"}:
+        if action not in {"answer", "unanswered", "clear_answer", "gender", "skip", "clear",
+                          "complete"}:
             return jsonify({"ok": False, "error": "未知体质评估操作"}), 400
         today = _wizard_date(body.get("date")) or _today()
         draft, draft_version = wizard_store.load_draft_with_version(daily_dir, today)
@@ -791,6 +792,23 @@ def create_app(env_file: str | None = None,
         unanswered = set(current.get("unanswered", []))
         from io_utils import WriteConflictError
         try:
+            return_date = body.get("return_date")
+            if return_date is not None and not _DATE_RE.match(return_date):
+                raise ValueError("返回记录日期格式无效")
+            if action != "complete" and return_date:
+                if draft.get("constitution_record_date", return_date) != return_date:
+                    raise ValueError("评估草稿日期与返回记录日期不一致")
+                draft["constitution_record_date"] = return_date
+            if action == "complete":
+                if not return_date:
+                    raise ValueError("缺少返回记录日期")
+                if draft.get("constitution_record_date", today) != return_date:
+                    raise ValueError("评估草稿日期与返回记录日期不一致")
+                assessment, warnings = constitution_store.complete_assessment_for_record(
+                    daily_dir, backup_dir, today, record_date=return_date,
+                    timezone_name=cfg("TCM_TIMEZONE") or None)
+                return jsonify({"ok": True, "date": return_date, "assessment": assessment,
+                                "warnings": warnings})
             if action in {"answer", "unanswered", "clear_answer"}:
                 entry_id = body.get("entry_id")
                 if not isinstance(entry_id, str) or entry_id not in constitution_store.RULE_BY_ID:

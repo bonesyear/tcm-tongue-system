@@ -157,3 +157,41 @@ def validate_draft_assessment(data):
         raise ValueError("体质评估草稿输入指纹不一致")
     if data.get("evaluation") != expected["evaluation"]:
         raise ValueError("体质评估草稿结果不一致")
+
+
+def complete_assessment_for_record(daily_dir, backup_dir, date_str, record_date=None,
+                                   timezone_name=None):
+    """只正式保存体质评估，不重建整份望诊记录。"""
+    import records_store
+    import wizard_store
+    from io_utils import (
+        WriteConflictError, atomic_write_json, file_version, read_versioned_json, write_lock,
+    )
+
+    target_date = record_date or date_str
+    draft, draft_version = wizard_store.load_draft_with_version(daily_dir, date_str)
+    if draft.get("constitution_record_date", date_str) != target_date:
+        raise ValueError("评估草稿日期与返回记录日期不一致")
+    assessment = finalize_assessment(draft, timezone_name)
+    filepath = records_store.select_daily_file(daily_dir, target_date)
+    if not filepath:
+        raise ValueError(f"{date_str} 无既有记录，请先完成对应望诊记录")
+    raw, record_version = read_versioned_json(filepath)
+    if not isinstance(raw, dict):
+        raise ValueError("记录根节点不是对象")
+    previous_raw = json.loads(json.dumps(raw, ensure_ascii=False))
+    if not isinstance(raw.get("pristine_snapshot"), dict):
+        raw["pristine_snapshot"] = records_store.create_pristine_snapshot(previous_raw, backup_dir)
+    raw["constitution_assessment"] = assessment
+    from src.derived import current_derived_meta
+    from src.record import DailyRecord
+    raw["derived_meta"] = current_derived_meta(DailyRecord(raw))
+    errors, warnings = records_store.validate_candidate(raw, daily_dir, previous_raw=previous_raw)
+    if errors:
+        raise ValueError("；".join(errors))
+    records_store.backup_file(filepath, backup_dir, purpose="correction")
+    with write_lock(daily_dir):
+        if file_version(wizard_store.draft_path(daily_dir, date_str)) != draft_version:
+            raise WriteConflictError(wizard_store.draft_path(daily_dir, date_str))
+        atomic_write_json(filepath, raw, record_version)
+    return assessment, warnings

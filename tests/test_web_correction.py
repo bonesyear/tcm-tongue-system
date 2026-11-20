@@ -192,6 +192,49 @@ def test_glossary_covers_every_option_term():
     assert not missing, f"未注解的选项词: {sorted(missing)}"
 
 
+def test_coating_white_glossary_explains_score_baseline_and_limits():
+    import records_store
+    gloss = records_store.GLOSSARY["白"]
+    assert "正常基线 0 分" in gloss
+    assert "不单独证明正常" in gloss
+
+
+def test_sublingual_varicosity_glossary_is_visual_and_bounded():
+    import records_store
+    gloss = records_store.GLOSSARY["迂曲"]
+    for phrase in ("平直", "紫色珠子状", "瘀血结节", "血瘀征象", "结合其他症状"):
+        assert phrase in gloss
+    meta = records_store.correction_meta()["tongue"]["sublingual.vein_tortuosity"]
+    for level in ("轻度", "中度", "重度"):
+        assert "紫色珠子状" in meta["gloss"][level]
+        assert "人工复核" in meta["gloss"][level]
+
+
+def test_lower_lid_correction_requires_exposure(client, data_root):
+    response = client.post('/record/2026-06-25/field', json={
+        'dim': 'eye', 'indicator': 'lower_lid', 'value': '淡红'})
+    assert response.status_code == 400
+    assert '已暴露下睑结膜' in response.get_json()['errors'][0]
+
+
+def test_lower_lid_correction_saves_exposed_metadata(client, data_root):
+    response = client.post('/record/2026-06-25/field', json={
+        'dim': 'eye', 'indicator': 'lower_lid', 'value': '淡红',
+        'evidence': {'exposed': True}})
+    assert response.status_code == 200, response.get_json()
+    raw = _read_raw(data_root)
+    assert raw['observations']['eye']['lower_lid_color'] == '淡红'
+    meta = raw['observation_meta']['eye.lower_lid_color']
+    assert meta['evidence']['exposed'] is True
+    assert meta['certainty'] == 'user_confirmed'
+
+
+def test_detail_lower_lid_correction_has_exposure_control(client):
+    page = client.get('/record/2026-06-25').get_data(as_text=True)
+    assert 'exposedInput.id = "lid-exposed";' in page
+    assert 'payload.evidence = {exposed: exposedInput.checked};' in page
+
+
 def test_legacy_lip_around_record_still_loads(client, data_root):
     """口周指标已废弃：含 lips.around 的遗留档案照常加载/渲染/校验，
     观测视图不再出现该字段（docs/architecture/drop-lip-around-2026-10-16.md）。"""
@@ -304,6 +347,23 @@ def test_skin_color_dedup_keeps_full_phrase():
     assert score_indicators(V.SKIN, {"color": "橘皮"})["color"] == 8
 
 
+def test_observation_options_put_zero_score_normal_terms_first():
+    import records_store
+    from src.dimensions import VisionDimension as V
+    from src.record import _DIMENSION_INDICATORS
+    from src.scoring import DIMENSION_RULES
+    for dim, indicators in _DIMENSION_INDICATORS.items():
+        for indicator in indicators:
+            options = records_store._field_options(dim, indicator) or []
+            rules = DIMENSION_RULES.get(dim, {}).get(indicator) or {}
+            normal = [option for option in options if rules.get(option) == 0]
+            assert options[:len(normal)] == normal, f"{dim.english_name}.{indicator}"
+    assert records_store._field_options(V.HEAD_FACE, "lip_color") == [
+        "淡红", "红润", "淡粉红", "淡白", "暗黄", "红", "紫暗", "青紫"]
+    assert records_store._field_options(V.HAND, "nail_color") == ["红润", "紫暗", "淡白"]
+    assert records_store._field_options(V.TONGUE, "coating_amount") == ["适中", "无苔", "苔少", "苔多"]
+
+
 @pytest.mark.parametrize("raw", [
     {"date": "2026-06-25", "vision_analysis": {"舌诊": {"舌体动态": "正常"}},
      "danger_flags": {}},
@@ -330,3 +390,43 @@ def test_correction_rejects_null_value(client, data_root):
 
     assert resp.status_code == 400
     assert _read_raw(data_root)["observations"]["tongue"]["body"]["color"] == before
+
+
+def test_yellow_sweat_correction_rejects_default_manual(client, data_root):
+    before = _read_raw(data_root)["observations"]["skin"].get("yellow_sweat")
+    resp = client.post("/record/2026-06-25/field", json={
+        "dim": "skin", "indicator": "yellow_sweat", "value": "色正黄"})
+
+    assert resp.status_code == 400
+    assert "不支持采集方式 manual" in resp.get_json()["errors"][0]
+    assert _read_raw(data_root)["observations"]["skin"].get("yellow_sweat") == before
+
+
+def test_yellow_sweat_correction_exposes_valid_capture_methods(client):
+    import html as html_lib
+    import re
+
+    page = client.get("/record/2026-06-25").get_data(as_text=True)
+    row = re.search(
+        r'<div\b[^>]*data-dim="skin"[^>]*data-ind="yellow_sweat"[^>]*>', page)
+    assert row is not None
+    methods = re.search(r"data-methods='([^']+)'", row.group(0))
+    assert methods is not None, "黄汗修正入口必须获得可用采集方式，不能回退默认 manual"
+    assert json.loads(html_lib.unescape(methods.group(1))) == ["inquiry", "self_report"]
+
+
+def test_detail_correction_submits_selected_capture_method(client):
+    page = client.get("/record/2026-06-25").get_data(as_text=True)
+    assert "if (methodSelect) payload.method = methodSelect.value;" in page
+
+
+def test_yellow_sweat_correction_saves_inquiry_metadata(client, data_root):
+    resp = client.post("/record/2026-06-25/field", json={
+        "dim": "skin", "indicator": "yellow_sweat", "value": "色正黄",
+        "method": "inquiry"})
+
+    assert resp.status_code == 200, resp.get_json()
+    raw = _read_raw(data_root)
+    assert raw["observations"]["skin"]["yellow_sweat"] == "色正黄"
+    assert raw["observation_meta"]["skin.yellow_sweat"]["method"] == "inquiry"
+    assert raw["correction_audit"][-1]["method"] == "inquiry"

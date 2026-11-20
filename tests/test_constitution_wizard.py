@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -217,3 +218,133 @@ def test_answer_change_recomputes_hash_and_restoring_keeps_view_valid(client, da
         os.path.join(data_root, 'records', 'daily'), _today())['constitution_assessment']
     assert restored['input_hash'] == first['input_hash']
     validate_draft_assessment(restored)
+
+
+def test_record_entry_requests_constitution_dialog(client):
+    client.post('/demo')
+    page = client.get('/record/2026-06-25').get_data(as_text=True)
+    assert 'href="/wizard?constitution=open&return_date=2026-06-25"' in page
+    script = (Path(__file__).parent.parent / 'web' / 'static' / 'js' /
+              'constitution_wizard.js').read_text(encoding='utf-8')
+    assert 'params.get("constitution") === "open"' in script
+    assert 'save({action: "complete", return_date: returnDate})' in script
+    assert 'dialog.addEventListener("close", function () {' in script
+    assert 'window.history.replaceState(null, "", "/wizard");' in script
+
+
+def test_constitution_incomplete_feedback_is_visible():
+    script = (Path(__file__).parent.parent / 'web' / 'static' / 'js' /
+              'constitution_wizard.js').read_text(encoding='utf-8')
+    assert 'assessment.status !== "skipped" && answeredCount() < applicableCount()' in script
+    assert '项未完成，请逐项作答或标记“无法回答”后再完成。' in script
+    assert 'errorBox.scrollIntoView({behavior: "smooth", block: "nearest"});' in script
+
+
+def _write_today_record(data_root):
+    today = _today()
+    raw = json.loads((Path(__file__).parent / 'fixtures' /
+                      '2026-06-25_analysis.json').read_text(encoding='utf-8'))
+    target = Path(data_root) / 'records' / 'daily' / f'{today}_analysis.json'
+    target.write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
+    return raw
+
+
+def _write_record_at_date(data_root, date_str):
+    raw = json.loads((Path(__file__).parent / 'fixtures' /
+                      '2026-06-25_analysis.json').read_text(encoding='utf-8'))
+    target = Path(data_root) / 'records' / 'daily' / f'{date_str}_analysis.json'
+    target.write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
+    return raw
+
+
+def _answer_male(client, return_date=None):
+    payload = {'action': 'gender', 'gender': 'male'}
+    if return_date is not None:
+        payload['return_date'] = return_date
+    response = client.post('/wizard/constitution', json=payload)
+    assert response.status_code == 200, response.get_json()
+    for entry in RULE_ENTRIES:
+        if entry.gender_condition == 'female_only':
+            continue
+        payload = {'action': 'answer', 'entry_id': entry.entry_id, 'value': '3'}
+        if return_date is not None:
+            payload['return_date'] = return_date
+        response = client.post('/wizard/constitution', json=payload)
+        assert response.status_code == 200, response.get_json()
+
+
+def test_complete_assessment_returns_to_record_without_rebuilding(client, data_root):
+    before = _write_today_record(data_root)
+    _answer_male(client)
+    response = client.post('/wizard/constitution', json={
+        'action': 'complete', 'date': _today(), 'return_date': _today()})
+    assert response.status_code == 200, response.get_json()
+    raw = _read_record(data_root, _today())
+    assert raw['constitution_assessment']['status'] == 'completed'
+    assert raw['observations'] == before['observations']
+    assert raw.get('inquiry') == before.get('inquiry')
+    assert raw.get('diagnosis') == before.get('diagnosis')
+    assert raw['constitution_assessment']['evaluation']['combined_results']
+    draft = wizard_store.load_draft(os.path.join(data_root, 'records', 'daily'), _today())
+    assert draft['constitution_assessment']['answers']
+    page = client.get(f'/record/{_today()}').get_data(as_text=True)
+    assert '气虚质' in page and '50.00' in page
+
+
+def test_complete_assessment_rejects_incomplete_without_record_change(client, data_root):
+    _write_today_record(data_root)
+    client.post('/wizard/constitution', json={'action': 'gender', 'gender': 'male'})
+    target = Path(data_root) / 'records' / 'daily' / f'{_today()}_analysis.json'
+    before = target.read_bytes()
+    response = client.post('/wizard/constitution', json={
+        'action': 'complete', 'date': _today(), 'return_date': _today()})
+    assert response.status_code == 400
+    assert '未完成体质评估' in response.get_json()['error']
+    assert target.read_bytes() == before
+
+
+def test_complete_assessment_rejects_wrong_return_date(client, data_root):
+    _write_today_record(data_root)
+    _answer_male(client)
+    target = Path(data_root) / 'records' / 'daily' / f'{_today()}_analysis.json'
+    before = target.read_bytes()
+    response = client.post('/wizard/constitution', json={
+        'action': 'complete', 'date': _today(), 'return_date': '2026-01-01'})
+    assert response.status_code == 400
+    assert '日期不一致' in response.get_json()['error']
+    assert target.read_bytes() == before
+
+
+def test_complete_assessment_uses_bound_old_record_date(client, data_root):
+    old_date = (wizard_store.datetime.date.today() -
+                wizard_store.datetime.timedelta(days=1)).isoformat()
+    before = _write_record_at_date(data_root, old_date)
+    _answer_male(client, return_date=old_date)
+    response = client.post('/wizard/constitution', json={
+        'action': 'complete', 'date': _today(), 'return_date': old_date})
+    assert response.status_code == 200, response.get_json()
+    raw = _read_record(data_root, old_date)
+    assert raw['constitution_assessment']['status'] == 'completed'
+    assert raw['observations'] == before['observations']
+    assert raw.get('inquiry') == before.get('inquiry')
+    assert raw.get('diagnosis') == before.get('diagnosis')
+    assert not (Path(data_root) / 'records' / 'daily' / f'{_today()}_analysis.json').exists()
+    draft = wizard_store.load_draft(os.path.join(data_root, 'records', 'daily'), _today())
+    assert draft['constitution_record_date'] == old_date
+
+
+def test_assessment_cannot_be_rebound_to_another_record(client, data_root):
+    old_date = (wizard_store.datetime.date.today() -
+                wizard_store.datetime.timedelta(days=1)).isoformat()
+    _write_record_at_date(data_root, old_date)
+    _write_today_record(data_root)
+    _answer_male(client, return_date=old_date)
+    old_target = Path(data_root) / 'records' / 'daily' / f'{old_date}_analysis.json'
+    current_target = Path(data_root) / 'records' / 'daily' / f'{_today()}_analysis.json'
+    old_before, current_before = old_target.read_bytes(), current_target.read_bytes()
+    response = client.post('/wizard/constitution', json={
+        'action': 'complete', 'date': _today(), 'return_date': _today()})
+    assert response.status_code == 400
+    assert '日期不一致' in response.get_json()['error']
+    assert old_target.read_bytes() == old_before
+    assert current_target.read_bytes() == current_before

@@ -81,6 +81,7 @@ GLOSSARY = {
     "鼻衄": "鼻出血",
     "煽动": "鼻翼煽动——呼吸时鼻翼一张一缩，多提示呼吸急促费力（肺热/哮喘/高热）；需动态观察",
     "怒张": "络脉粗胀凸起",
+    "迂曲": "正常络脉多平直、排列有序；迂曲则弯曲、曲张，可呈紫色珠子状、大小不等的瘀血结节。原著将其列为血瘀征象，需结合其他症状综合判断，不能仅凭舌照下结论",
 }
 
 # 第二批：统一覆盖——所有选项词都有注解（2026-10-16 主人要求：
@@ -157,7 +158,7 @@ GLOSSARY.update({
     "暗紫": "紫而发暗，多主瘀血",
     "青灰": "青灰色，多为寒痛或惊风",
     "青黑": "青黑色，多主寒盛/剧痛",
-    "白": "白色（苔色白多主表寒）",
+    "白": "白色（本项为正常基线 0 分；白苔也可主表寒，须结合厚薄、润燥等判断，不单独证明正常）",
     "黄": "黄色（苔色黄多主热）",
     "灰": "苔色浅黑",
     "灰黑": "苔色灰黑，寒热均属重证",
@@ -248,6 +249,7 @@ _DISPLAY_HIDE = {
     "nail_color": {"暗紫"},        # 紫暗=暗紫（同分同义，保留「紫暗」）
     "color": {"橘皮"},             # 黄如橘皮=橘皮（同分同义，保留教材全句「黄如橘皮」）
 }
+_DISPLAY_NORMAL_FIRST = {"coating_amount": ("适中",)}
 
 
 def _field_options(dim, indicator: str):
@@ -260,7 +262,10 @@ def _field_options(dim, indicator: str):
     if rules and not any(v == 0 for v in rules.values()):
         opts.insert(0, NORMAL_OPTION)
     hide = _DISPLAY_HIDE.get(indicator, set())
-    return [o for o in opts if o not in hide]
+    visible = [o for o in opts if o not in hide]
+    normal_first = _DISPLAY_NORMAL_FIRST.get(indicator, ())
+    return sorted(visible, key=lambda option: (
+        option not in normal_first and (rules or {}).get(option) != 0))
 
 
 def validate_field_value(dim, indicator, value, method="manual"):
@@ -301,6 +306,8 @@ _B_GROUP_LABELS = {"body": "舌质", "coating": "舌苔", "sublingual": "舌下�
 
 
 def _glossary(dim, indicator: str, term: str):
+    if indicator == "sublingual_varicosity" and term in ("轻度", "中度", "重度"):
+        return GLOSSARY["迂曲"] + "；具体程度需人工复核"
     spec = INDICATOR_REGISTRY.for_field(dim, indicator)
     return INDICATOR_REGISTRY.glossary_for(spec.id, term, GLOSSARY.get(term))
 
@@ -751,6 +758,10 @@ def update_observation(daily_dir: str, backup_dir: str, date_str: str,
             normalized = validate_field_value(dim, indicator, value, method)
         except ValueError as e:
             return {"ok": False, "errors": [str(e)], "warnings": []}
+    if action == "set" and indicator == "lower_lid" and (
+            not isinstance(evidence, dict) or evidence.get("exposed") is not True):
+        return {"ok": False, "errors": ["保存下睑颜色前请确认已暴露下睑结膜"],
+                "warnings": []}
 
     previous_raw = json.loads(json.dumps(raw, ensure_ascii=False))
     if not isinstance(raw.get("pristine_snapshot"), dict):
@@ -874,10 +885,11 @@ def record_detail(rec: DailyRecord, date_str=None) -> dict:
             for ind in indicators:
                 v = obs.get(ind, "")
                 opts = _field_options(dim, ind)
-                label = INDICATOR_REGISTRY.for_field(dim, ind).label
+                spec = INDICATOR_REGISTRY.for_field(dim, ind)
+                label = spec.label
                 base = {"k": label, "v": v, "ind": ind,
                         "kgloss": GLOSSARY.get(label),
-                        "opts": opts,
+                        "opts": opts, "methods": list(spec.allowed_methods),
                         "gloss": {o: _glossary(dim, ind, o) for o in opts
                                   if _glossary(dim, ind, o) is not None} if opts else None}
                 if v == UNKNOWN_OBSERVATION_MARK:

@@ -326,6 +326,14 @@ def test_inquiry_sweat_item_in_list():
     assert "汗出时间特征？" in qs and len(qs) == 16
 
 
+def test_inquiry_normal_options_come_first():
+    normal_terms = {"无", "正常", "无异常", "无不适", "都不明显", "口不渴", "没有外感不适"}
+    assert wizard_store.INQUIRY_SPEC["options"][0] == "温"
+    for item in wizard_store.INQUIRY_ITEMS:
+        normal = [option for option in item["options"] if option in normal_terms]
+        assert item["options"][:len(normal)] == normal, item["q"]
+
+
 def test_inquiry_juehan_triggers_danger_on_submit(client, data_root, monkeypatch):
     """P2 端到端：问诊自陈绝汗 → 提交后 collapse_yang 红线触发。"""
     _finish_all_parts(client, monkeypatch)
@@ -350,7 +358,7 @@ def test_sweat_question_has_healthy_exit():
     """「有汗or无汗」含退出项「没有外感不适」（主人批准②）。"""
     item = next(i for i in wizard_store.INQUIRY_ITEMS
                 if i["q"] == "有汗or无汗？")
-    assert item["options"] == ["有汗", "无汗", "没有外感不适"]
+    assert item["options"] == ["没有外感不适", "有汗", "无汗"]
 
 
 def test_prompt_has_healthy_exit_branch():

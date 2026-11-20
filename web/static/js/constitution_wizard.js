@@ -10,6 +10,8 @@ function initConstitutionWizard() {
     4: "经常（相当）", 5: "总是（非常）",
   };
   var errorBox = document.getElementById("constitution-error");
+  var params = new URLSearchParams(window.location.search);
+  var returnDate = params.get("return_date");
 
   function applicable(entry) {
     return (entry.gender_condition === "female_only" && assessment.gender === "female") ||
@@ -46,19 +48,26 @@ function initConstitutionWizard() {
     return button;
   }
 
+  function showError(message) {
+    errorBox.textContent = message;
+    errorBox.style.display = "";
+    errorBox.scrollIntoView({behavior: "smooth", block: "nearest"});
+  }
+
   function save(payload) {
     if (busy) return;
+    if (returnDate) payload.return_date = returnDate;
     busy = true;
     errorBox.style.display = "none";
     errorBox.textContent = "";
     render();
-    postJSON("/wizard/constitution", payload).then(function (data) {
+    return postJSON("/wizard/constitution", payload).then(function (data) {
       assessment = data.assessment || {
         status: "new", gender: null, answers: {}, unanswered: [], evaluation: null,
       };
+      return data;
     }).catch(function (error) {
-      errorBox.textContent = error && error.message ? error.message : String(error);
-      errorBox.style.display = "";
+      showError(error && error.message ? error.message : String(error));
     }).finally(function () {
       busy = false;
       render();
@@ -178,10 +187,11 @@ function initConstitutionWizard() {
     }
   }
 
-  document.getElementById("constitution-open").addEventListener("click", function () {
+  function open() {
     render();
     dialog.showModal();
-  });
+  }
+  document.getElementById("constitution-open").addEventListener("click", open);
   dialog.querySelectorAll("[data-gender]").forEach(function (button) {
     button.addEventListener("click", function () {
       if (!busy) assessment = Object.assign({}, assessment, {gender: button.getAttribute("data-gender")});
@@ -200,5 +210,24 @@ function initConstitutionWizard() {
       save({action: "skip"});
     }
   });
+  document.getElementById("constitution-close").addEventListener("click", function (event) {
+    if (!returnDate) return;
+    event.preventDefault();
+    if (busy) return;
+    if (assessment.status !== "skipped" && answeredCount() < applicableCount()) {
+      showError("还有 " + (applicableCount() - answeredCount()) +
+        " 项未完成，请逐项作答或标记“无法回答”后再完成。");
+      return;
+    }
+    save({action: "complete", return_date: returnDate}).then(function (data) {
+      if (data && data.ok) window.location.href = "/record/" + returnDate;
+    });
+  });
+  dialog.addEventListener("close", function () {
+    if (params.get("constitution") === "open") {
+      window.history.replaceState(null, "", "/wizard");
+    }
+  });
   render();
+  if (params.get("constitution") === "open") open();
 }

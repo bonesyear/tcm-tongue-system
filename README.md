@@ -78,7 +78,7 @@ pip install -r requirements.txt   # matplotlib numpy（周报画图）+ Pillow�
 
 ```bash
 pip install -r web/requirements.txt   # Flask + Waitress + Pillow + tzdata（独立声明，不污染核心依赖）
-python web/app.py                     # Waitress → http://127.0.0.1:8600
+python scripts/start_web.py           # Waitress → http://127.0.0.1:8600；从任意目录启动，保留 TCM_DATA_ROOT 显式覆盖
 ```
 
 完整操作指引（首次配置、拍照向导、修正、趋势、局域网手机访问）见 [docs/web-quickstart.md](docs/web-quickstart.md)。
