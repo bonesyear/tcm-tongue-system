@@ -258,11 +258,9 @@
   <div class="row wrap" style="gap:8px; font-size:12.5px; margin-top:10px;">
     <label for="capture-method">采集方式</label>
     <select id="capture-method">
-      <option value="manual">人工/肉眼录入</option>
-      <option value="palpation">人工触诊</option>
-      <option value="inquiry">问诊/自陈</option>
-      <option value="measurement">有比例尺测量</option>
-      <option value="video">视频/动态观察</option>
+      {% for method in ["manual", "palpation", "inquiry", "measurement", "video"] %}
+      <option value="{{ method }}">{{ capture_method_labels[method] }}</option>
+      {% endfor %}
     </select>
     <label for="has_scale" id="scale-label"><input id="has_scale" type="checkbox" value="1">有可靠比例尺（舌底）</label>
     <label for="lid-exposed" id="lid-label"><input id="lid-exposed" type="checkbox" value="1">已暴露下睑结膜（眼部）</label>

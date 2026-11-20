@@ -82,6 +82,7 @@ def create_app(env_file: str | None = None,
     photos_dir = os.path.join(data_root, "records", "photos")
     backup_dir = os.path.join(data_root, "records", "_backup")
     app.jinja_env.filters["markdown"] = mdmini.render
+    app.jinja_env.globals["capture_method_labels"] = records_store.CAPTURE_METHOD_LABELS
 
     def cfg(key: str, default: str = "") -> str:
         if boot_env.get(key):

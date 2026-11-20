@@ -29,6 +29,15 @@ from src.observations import (
 from src.scoring import DIMENSION_RULES, score, score_indicators
 
 REF_FIELDS = REFERENCE_FIELDS
+CAPTURE_METHOD_LABELS = {
+    "manual": "人工/肉眼录入",
+    "photo": "照片复核",
+    "video": "视频/动态观察",
+    "self_report": "本人自陈",
+    "inquiry": "问诊/自陈",
+    "palpation": "人工触诊",
+    "measurement": "有比例尺测量",
+}
 
 # 词表无 0 分基线词时给修正 UI 补的「正常」选项：措辞落在 validator 的
 # 正常/否定语义豁免区（input_validator 对「未见」类描述不做词表覆盖告警），

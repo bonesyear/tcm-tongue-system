@@ -172,6 +172,10 @@ def complete_assessment_for_record(daily_dir, backup_dir, date_str, record_date=
     draft, draft_version = wizard_store.load_draft_with_version(daily_dir, date_str)
     if draft.get("constitution_record_date", date_str) != target_date:
         raise ValueError("评估草稿日期与返回记录日期不一致")
+    draft_file = wizard_store.draft_path(daily_dir, date_str)
+    with write_lock(daily_dir):
+        if file_version(draft_file) != draft_version:
+            raise WriteConflictError(draft_file)
     assessment = finalize_assessment(draft, timezone_name)
     filepath = records_store.select_daily_file(daily_dir, target_date)
     if not filepath:
@@ -191,7 +195,7 @@ def complete_assessment_for_record(daily_dir, backup_dir, date_str, record_date=
         raise ValueError("；".join(errors))
     records_store.backup_file(filepath, backup_dir, purpose="correction")
     with write_lock(daily_dir):
-        if file_version(wizard_store.draft_path(daily_dir, date_str)) != draft_version:
-            raise WriteConflictError(wizard_store.draft_path(daily_dir, date_str))
+        if file_version(draft_file) != draft_version:
+            raise WriteConflictError(draft_file)
         atomic_write_json(filepath, raw, record_version)
     return assessment, warnings

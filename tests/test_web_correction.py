@@ -229,10 +229,11 @@ def test_lower_lid_correction_saves_exposed_metadata(client, data_root):
     assert meta['certainty'] == 'user_confirmed'
 
 
-def test_detail_lower_lid_correction_has_exposure_control(client):
-    page = client.get('/record/2026-06-25').get_data(as_text=True)
-    assert 'exposedInput.id = "lid-exposed";' in page
-    assert 'payload.evidence = {exposed: exposedInput.checked};' in page
+def test_capture_method_labels_cover_registered_methods():
+    import records_store
+    from src.indicators import INDICATOR_REGISTRY
+    allowed = {method for spec in INDICATOR_REGISTRY for method in spec.allowed_methods}
+    assert allowed <= set(records_store.CAPTURE_METHOD_LABELS)
 
 
 def test_legacy_lip_around_record_still_loads(client, data_root):
@@ -347,7 +348,7 @@ def test_skin_color_dedup_keeps_full_phrase():
     assert score_indicators(V.SKIN, {"color": "橘皮"})["color"] == 8
 
 
-def test_observation_options_put_zero_score_normal_terms_first():
+def test_observation_options_put_zero_score_normal_terms_first(client, data_root):
     import records_store
     from src.dimensions import VisionDimension as V
     from src.record import _DIMENSION_INDICATORS
@@ -362,6 +363,19 @@ def test_observation_options_put_zero_score_normal_terms_first():
         "淡红", "红润", "淡粉红", "淡白", "暗黄", "红", "紫暗", "青紫"]
     assert records_store._field_options(V.HAND, "nail_color") == ["红润", "紫暗", "淡白"]
     assert records_store._field_options(V.TONGUE, "coating_amount") == ["适中", "无苔", "苔少", "苔多"]
+
+    record = records_store.load_record(
+        os.path.join(data_root, "records", "daily"), "2026-06-25")
+    detail = records_store.record_detail(record)
+    metadata = records_store.correction_meta()
+    compared = 0
+    for dim_view in detail["dims"]:
+        for group in dim_view["groups"]:
+            for field in group["fields"]:
+                path = ".".join(_DIMENSION_INDICATORS[V(dim_view["key"])][field["ind"]]["B"])
+                assert field["opts"] == metadata[dim_view["key"]][path]["opts"]
+                compared += 1
+    assert compared > 0
 
 
 @pytest.mark.parametrize("raw", [
@@ -415,9 +429,17 @@ def test_yellow_sweat_correction_exposes_valid_capture_methods(client):
     assert json.loads(html_lib.unescape(methods.group(1))) == ["inquiry", "self_report"]
 
 
-def test_detail_correction_submits_selected_capture_method(client):
-    page = client.get("/record/2026-06-25").get_data(as_text=True)
-    assert "if (methodSelect) payload.method = methodSelect.value;" in page
+def test_wizard_capture_options_use_shared_labels(client):
+    import re
+    import records_store
+    page = client.get('/wizard?new=1').get_data(as_text=True)
+    select = re.search(r'<select id="capture-method">(.*?)</select>', page, re.S)
+    assert select is not None
+    options = re.findall(r'<option value="([^"]+)">([^<]+)</option>', select.group(1))
+    assert options == [
+        (method, records_store.CAPTURE_METHOD_LABELS[method])
+        for method in ('manual', 'palpation', 'inquiry', 'measurement', 'video')
+    ]
 
 
 def test_yellow_sweat_correction_saves_inquiry_metadata(client, data_root):

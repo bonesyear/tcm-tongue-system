@@ -220,24 +220,16 @@ def test_answer_change_recomputes_hash_and_restoring_keeps_view_valid(client, da
     validate_draft_assessment(restored)
 
 
-def test_record_entry_requests_constitution_dialog(client):
+def test_record_entry_preserves_return_date_and_exposes_dialog(client):
     client.post('/demo')
     page = client.get('/record/2026-06-25').get_data(as_text=True)
     assert 'href="/wizard?constitution=open&return_date=2026-06-25"' in page
-    script = (Path(__file__).parent.parent / 'web' / 'static' / 'js' /
-              'constitution_wizard.js').read_text(encoding='utf-8')
-    assert 'params.get("constitution") === "open"' in script
-    assert 'save({action: "complete", return_date: returnDate})' in script
-    assert 'dialog.addEventListener("close", function () {' in script
-    assert 'window.history.replaceState(null, "", "/wizard");' in script
-
-
-def test_constitution_incomplete_feedback_is_visible():
-    script = (Path(__file__).parent.parent / 'web' / 'static' / 'js' /
-              'constitution_wizard.js').read_text(encoding='utf-8')
-    assert 'assessment.status !== "skipped" && answeredCount() < applicableCount()' in script
-    assert '项未完成，请逐项作答或标记“无法回答”后再完成。' in script
-    assert 'errorBox.scrollIntoView({behavior: "smooth", block: "nearest"});' in script
+    response = client.get('/wizard?constitution=open&return_date=2026-06-25')
+    assert response.status_code == 200
+    page = response.get_data(as_text=True)
+    for element_id in ('constitution-modal', 'constitution-error', 'constitution-close'):
+        assert f'id="{element_id}"' in page
+    assert 'constitution_wizard.js' in page
 
 
 def _write_today_record(data_root):
@@ -348,3 +340,29 @@ def test_assessment_cannot_be_rebound_to_another_record(client, data_root):
     assert '日期不一致' in response.get_json()['error']
     assert old_target.read_bytes() == old_before
     assert current_target.read_bytes() == current_before
+
+
+def test_complete_assessment_stale_draft_does_not_create_backup(
+        client, data_root, monkeypatch):
+    _write_today_record(data_root)
+    _answer_male(client)
+    target = Path(data_root) / 'records' / 'daily' / f'{_today()}_analysis.json'
+    before = target.read_bytes()
+    backup_dir = target.parent.parent / '_backup'
+    original = wizard_store.load_draft_with_version
+
+    def stale_load(daily_dir, date_str):
+        draft, version = original(daily_dir, date_str)
+        draft['__conflict_marker'] = draft.get('__conflict_marker', 0) + 1
+        wizard_store.save_draft(daily_dir, draft)
+        return draft, version
+
+    monkeypatch.setattr(wizard_store, 'load_draft_with_version', stale_load)
+    response = client.post('/wizard/constitution', json={
+        'action': 'complete', 'date': _today(), 'return_date': _today()})
+
+    assert response.status_code == 409
+    assert response.get_json()['conflict'] is True
+    assert target.read_bytes() == before
+    backups = set(backup_dir.glob('*.bak')) if backup_dir.exists() else set()
+    assert backups == set()

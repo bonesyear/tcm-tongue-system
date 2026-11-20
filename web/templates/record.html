@@ -860,10 +860,7 @@
         methodLabel.appendChild(document.createTextNode("采集方式"));
         methodSelect = document.createElement("select");
         methodSelect.id = methodLabel.htmlFor;
-        var methodLabels = {
-          photo: "照片复核", video: "视频/动态观察", inquiry: "问诊/自陈",
-          self_report: "本人自陈", palpation: "人工触诊", measurement: "有比例尺测量"
-        };
+        var methodLabels = {{ capture_method_labels | tojson }};
         methods.forEach(function (method) {
           var option = document.createElement("option");
           option.value = method;
