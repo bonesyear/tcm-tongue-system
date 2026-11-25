@@ -211,7 +211,7 @@
 
 <div id="correction-alert" style="display:none;"></div>
 
-<div class="card">
+<div class="card" id="record-head">
   <div class="row wrap">
     <div>
       <h1 class="page-title num">{{ r.date[:4] }} 年 {{ r.date[5:7] | int }} 月 {{ r.date[8:10] | int }} 日
@@ -223,6 +223,42 @@
         {% if r.unknown_count %}<span class="tag" title="无法判读或不在当前词表内；未按正常 0 分计">未知 {{ r.unknown_count }} 项</span>{% endif %}
         {% if r.corrected %}<span class="tag cinnabar">含人工修正</span>{% endif %}
       </div>
+      <div class="row wrap" style="margin-top:10px; gap:8px; max-width:100%;">
+        <span class="tag{% if r.age_band and r.age_band not in r.age_band_options %} cinnabar{% endif %}"
+              id="age-band-summary">
+          年龄段：{% if not r.age_band %}未提供{% elif r.age_band in r.age_band_options %}{{ r.age_band }}{% else %}记录值无效，请修正{% endif %}
+        </span>
+        <button class="btn btn-ghost btn-sm" type="button" id="age-band-edit"
+                aria-expanded="false" aria-controls="age-band-form">修正年龄段</button>
+      </div>
+      <form id="age-band-form" method="post" action="/record/{{ r.date }}/age-band"
+            aria-labelledby="age-band-form-title"
+            style="display:none; margin-top:10px; gap:8px; align-items:center; flex-wrap:wrap; max-width:100%;">
+        <span class="faint" id="age-band-form-title">修正年龄段</span>
+        <label for="age-band-value">年龄段</label>
+        <select id="age-band-value" name="value"
+                aria-describedby="age-band-help age-band-error"
+                aria-invalid="{{ 'true' if r.age_band and r.age_band not in r.age_band_options else 'false' }}"
+                style="max-width:100%; font:inherit;">
+          <option value=""{% if not r.age_band %} selected{% endif %}>未提供</option>
+          {% for option in r.age_band_options %}
+          <option value="{{ option }}"{% if r.age_band == option %} selected{% endif %}>{{ option }}</option>
+          {% endfor %}
+        </select>
+        <button class="btn btn-primary btn-sm" id="age-band-save" type="submit">保存</button>
+        <button class="btn btn-ghost btn-sm" id="age-band-cancel" type="button">取消</button>
+        <span id="age-band-error" role="alert" tabindex="-1"
+              style="color:var(--cinnabar-deep); overflow-wrap:anywhere; max-width:100%;"></span>
+      </form>
+      <p class="faint" id="age-band-help" style="font-size:12px; margin:6px 0 0; overflow-wrap:anywhere;">
+        年龄段仅为可选背景，不是精确出生日期，不单独推导疾病、体质、方药或剂量。
+      </p>
+      <noscript>
+        <style>
+          #age-band-form { display: flex !important; }
+          #age-band-edit { display: none !important; }
+        </style>
+      </noscript>
     </div>
     <span class="spacer"></span>
     <div class="scoreline total-scoreline" style="min-width: 260px;">
@@ -1124,6 +1160,61 @@
       }
     });
     p.appendChild(document.createTextNode("」"));
+  });
+})();
+</script>
+
+<script>
+(function () {
+  var edit = document.getElementById("age-band-edit");
+  var form = document.getElementById("age-band-form");
+  var select = document.getElementById("age-band-value");
+  var save = document.getElementById("age-band-save");
+  var cancel = document.getElementById("age-band-cancel");
+  var error = document.getElementById("age-band-error");
+  if (!edit || !form || !select || !save || !cancel || !error) return;
+  edit.addEventListener("click", function () {
+    form.style.display = "flex";
+    edit.setAttribute("aria-expanded", "true");
+    select.setAttribute("aria-invalid", "false");
+    error.textContent = "";
+    select.focus();
+  });
+  cancel.addEventListener("click", function () {
+    form.style.display = "none";
+    edit.setAttribute("aria-expanded", "false");
+    error.textContent = "";
+    edit.focus();
+  });
+  select.addEventListener("change", function () {
+    select.setAttribute("aria-invalid", "false");
+    error.textContent = "";
+  });
+  form.addEventListener("submit", async function (event) {
+    event.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    error.textContent = "";
+    try {
+      var response = await fetch(form.action, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({value: select.value})
+      });
+      if (response.redirected) throw new Error("保存请求被重定向，请刷新后重试");
+      var contentType = response.headers.get("Content-Type") || "";
+      if (!contentType.includes("application/json")) throw new Error("服务返回非 JSON 响应");
+      var data = await response.json();
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error || (data.errors || []).join("；") || "保存失败");
+      }
+      location.reload();
+    } catch (exception) {
+      select.setAttribute("aria-invalid", "true");
+      error.textContent = exception.message || String(exception);
+      save.disabled = false;
+      error.focus();
+    }
   });
 })();
 </script>

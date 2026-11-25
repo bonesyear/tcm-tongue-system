@@ -433,6 +433,12 @@ def create_app(env_file: str | None = None,
         local_mode = (llm_disabled()
                       or (not llm_ready() and (not has_llm_content or state["stale"])))
         view = records_store.record_detail(rec, date_str=date)
+        from wizard_store import CONTEXT_SPEC
+        age_options = next(field["options"] for field in CONTEXT_SPEC
+                           if field["key"] == "age_band")
+        context = rec.raw.get("context", {})
+        view["age_band"] = context.get("age_band", "") if isinstance(context, dict) else ""
+        view["age_band_options"] = age_options
         view["report_stale"] = state["stale"]
         view["stale_reasons"] = state["reasons"]
         if state["stale"]:
@@ -464,6 +470,29 @@ def create_app(env_file: str | None = None,
             photos=records_store.list_photos(photos_dir, date, rec),
             sev=records_store.sev_class,
         )
+
+    @app.post("/record/<date>/age-band")
+    def record_age_band(date):
+        if not admin_allowed():
+            return jsonify({"ok": False, "error": "无权限：需管理口令"}), 403
+        if not _DATE_RE.match(date):
+            abort(404)
+        if request.is_json:
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict) or set(body) != {"value"} \
+                    or not isinstance(body["value"], str):
+                return jsonify({"ok": False, "error": "请求必须只包含字符串 value"}), 400
+            value = body["value"]
+        else:
+            if "value" not in request.form:
+                return jsonify({"ok": False, "error": "缺少 value，未执行清空或修改"}), 400
+            value = request.form["value"]
+        result = records_store.update_age_band(
+            daily_dir, backup_dir, date, value,
+            client=request.remote_addr or "", timezone_name=cfg("TCM_TIMEZONE") or None)
+        if result["ok"] and not request.is_json:
+            return redirect(f"/record/{date}#record-head")
+        return jsonify(result), (200 if result["ok"] else 400)
 
     @app.post("/record/<date>/report")
     def record_report(date):
