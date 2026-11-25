@@ -852,6 +852,68 @@ def update_observation(daily_dir: str, backup_dir: str, date_str: str,
     }
 
 
+def update_age_band(daily_dir: str, backup_dir: str, date_str: str,
+                    value: str, client="", timezone_name=None) -> dict:
+    """只修正顶层 context.age_band；相同值 no-op，写回携带文件版本。"""
+    if not isinstance(value, str):
+        return {"ok": False, "errors": ["年龄段必须为字符串"], "warnings": []}
+    value = value.strip()
+    from wizard_store import CONTEXT_SPEC
+    options = next(field["options"] for field in CONTEXT_SPEC
+                   if field["key"] == "age_band")
+    if value not in ["", *options]:
+        return {"ok": False, "errors": ["年龄段不在允许选项内"], "warnings": []}
+    filepath = select_daily_file(daily_dir, date_str)
+    if not filepath:
+        return {"ok": False, "errors": [f"{date_str} 无记录"], "warnings": []}
+    try:
+        from io_utils import read_versioned_json
+        raw, current_version = read_versioned_json(filepath)
+    except (OSError, ValueError, TypeError) as error:
+        return {"ok": False, "errors": [f"记录读取失败: {error}"], "warnings": []}
+    if not isinstance(raw, dict) or raw.get("date") != date_str:
+        return {"ok": False, "errors": ["记录根节点或内部日期异常"], "warnings": []}
+    context = raw.get("context", {})
+    audit = raw.get("correction_audit", [])
+    if not isinstance(context, dict):
+        return {"ok": False, "errors": ["记录 context 格式错误"], "warnings": []}
+    if not isinstance(audit, list):
+        return {"ok": False, "errors": ["记录 correction_audit 格式错误"], "warnings": []}
+    if context.get("age_band", "") == value:
+        return {"ok": True, "value": value, "unchanged": True,
+                "errors": [], "warnings": [], "backup": ""}
+
+    previous_raw = json.loads(json.dumps(raw, ensure_ascii=False))
+    raw = json.loads(json.dumps(raw, ensure_ascii=False))
+    if not isinstance(raw.get("pristine_snapshot"), dict):
+        raw["pristine_snapshot"] = create_pristine_snapshot(previous_raw, backup_dir)
+    context = dict(context)
+    if value:
+        context["age_band"] = value
+        action = "set"
+    else:
+        context.pop("age_band", None)
+        action = "clear"
+    raw["context"] = context
+    audit = list(audit)
+    now = time_utils.iso_now(timezone_name)
+    audit.append({"action": action, "indicator": "age_band", "dimension": "context",
+                  "value": value, "method": "manual", "at": now})
+    raw["correction_audit"] = audit
+    raw["manually_corrected"] = True
+    raw["corrected_at"] = now
+    from src.derived import current_derived_meta
+    raw["derived_meta"] = current_derived_meta(DailyRecord(raw))
+    errors, warnings = validate_candidate(raw, daily_dir, previous_raw=previous_raw)
+    if errors:
+        return {"ok": False, "errors": errors, "warnings": warnings}
+    from io_utils import atomic_write_json
+    backup = backup_file(filepath, backup_dir)
+    atomic_write_json(filepath, raw, current_version)
+    return {"ok": True, "value": value, "unchanged": False,
+            "errors": [], "warnings": warnings, "backup": os.path.basename(backup)}
+
+
 def list_photos(photos_dir: str, date_str: str, rec=None):
     """优先按当前记录绑定列出照片；旧记录无绑定时保留目录兼容。"""
     d = os.path.join(photos_dir, date_str)
