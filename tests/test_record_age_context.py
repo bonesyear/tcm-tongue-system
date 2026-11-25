@@ -226,3 +226,95 @@ def test_old_generator_report_is_stale():
     assert "生成器版本已变化" in report_state(records_store.DailyRecord(raw))["reasons"]
     raw["diagnosis"]["report"]["generator_version"] = DERIVED_GENERATOR_VERSION
     assert report_state(records_store.DailyRecord(raw))["stale"] is False
+
+
+import shutil
+from app import create_app
+
+FIXTURE = Path(__file__).parent / "fixtures" / "2026-06-25_analysis.json"
+
+
+def _client(tmp_path, monkeypatch, context):
+    daily, backup, path = _paths(tmp_path)
+    daily.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(FIXTURE, path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["context"] = context
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    for key in ("VISION_API_KEY", "VISION_DISABLED", "LLM_API_KEY", "LLM_MODEL",
+                "LLM_BASE_URL", "LLM_DISABLED", "WEB_ADMIN_TOKEN", "WEB_HOST"):
+        monkeypatch.delenv(key, raising=False)
+    app = create_app(env_file=str(tmp_path / ".env"), data_root=str(tmp_path))
+    app.config["TESTING"] = True
+    client = app.test_client()
+    client.post("/welcome", headers={"Origin": "http://localhost"})
+    return client, path
+
+
+def test_detail_displays_age_band_and_form(tmp_path, monkeypatch):
+    client, path = _client(tmp_path, monkeypatch, {"age_band": "成年"})
+    html = client.get(f"/record/{DATE}").get_data(as_text=True)
+    assert 'id="record-head"' in html
+    assert 'id="age-band-summary"' in html
+    assert "年龄段：成年" in html
+    assert 'id="age-band-edit"' in html
+    assert 'id="age-band-form"' in html
+    assert 'id="age-band-value"' in html
+    assert 'id="age-band-save"' in html
+    assert 'id="age-band-cancel"' in html
+    assert 'id="age-band-error"' in html
+    assert 'name="value"' in html
+    assert 'role="alert"' in html
+    assert f'action="/record/{DATE}/age-band"' in html
+
+
+def test_detail_displays_missing_and_declined_age_band(tmp_path, monkeypatch):
+    for context, expected in (({}, "年龄段：未提供"),
+                              ({"age_band": "不便提供"}, "年龄段：不便提供")):
+        client, path = _client(tmp_path, monkeypatch, context)
+        html = client.get(f"/record/{DATE}").get_data(as_text=True)
+        assert expected in html
+
+
+def test_detail_marks_invalid_age_band(tmp_path, monkeypatch):
+    client, path = _client(tmp_path, monkeypatch, {"age_band": "自定义年龄"})
+    html = client.get(f"/record/{DATE}").get_data(as_text=True)
+    assert "记录值无效，请修正" in html
+    assert "自定义年龄" not in html
+
+
+def test_age_band_route_set_clear_and_missing_value(tmp_path, monkeypatch):
+    client, path = _client(tmp_path, monkeypatch, {})
+    response = client.post(f"/record/{DATE}/age-band", json={"value": "成年"})
+    assert response.status_code == 200 and response.get_json()["ok"] is True
+    assert json.loads(path.read_text(encoding="utf-8"))["context"]["age_band"] == "成年"
+    before = path.read_bytes()
+    response = client.post(f"/record/{DATE}/age-band", json={"value": "成年"})
+    assert response.status_code == 200 and response.get_json()["unchanged"] is True
+    assert path.read_bytes() == before
+    for body in ({}, {"value": "幼儿"}, {"value": 18}, {"value": "成年", "extra": True}, []):
+        assert client.post(f"/record/{DATE}/age-band", json=body).status_code == 400
+    assert client.post(f"/record/{DATE}/age-band", data={}).status_code == 400
+    response = client.post(f"/record/{DATE}/age-band", data={"value": ""})
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith(f"/record/{DATE}#record-head")
+    assert "age_band" not in json.loads(path.read_text(encoding="utf-8"))["context"]
+
+
+def test_age_band_route_conflict_uses_existing_409(tmp_path, monkeypatch):
+    client, path = _client(tmp_path, monkeypatch, {"age_band": "成年"})
+    original_backup = records_store.backup_file
+
+    def competing_backup(filepath, backup_dir):
+        raw, _ = io_utils.read_versioned_json(filepath)
+        raw["external_marker"] = "other-window"
+        io_utils.atomic_write_json(filepath, raw)
+        return original_backup(filepath, backup_dir)
+
+    monkeypatch.setattr(records_store, "backup_file", competing_backup)
+    response = client.post(f"/record/{DATE}/age-band", json={"value": "老年"})
+    assert response.status_code == 409
+    assert response.get_json()["conflict"] is True
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["external_marker"] == "other-window"
+    assert raw["context"]["age_band"] == "成年"
