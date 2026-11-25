@@ -343,6 +343,23 @@ def build_report_input(rec, kb_refs: list | None = None,
     for question, answer in answered.items():
         lines.append("  - " + json.dumps(question, ensure_ascii=False)
                      + ": " + json.dumps(answer, ensure_ascii=False))
+    from wizard_store import CONTEXT_SPEC
+    age_options = next(field["options"] for field in CONTEXT_SPEC
+                       if field["key"] == "age_band")
+    context = rec.raw.get("context", {})
+    age_band = context.get("age_band", "") if isinstance(context, dict) else ""
+    lines.append("")
+    if age_band in ("未成年", "成年", "老年"):
+        lines.append(f"年龄段：{display_text(age_band, 32)}（仅为用户提供的上下文，"
+                     "不单独推导疾病、体质、方药或剂量）")
+    elif age_band == "不便提供":
+        lines.append("年龄段：用户选择不便提供，不得推测")
+    elif not age_band:
+        lines.append("年龄段：未提供，不得推测")
+    elif age_band not in age_options:
+        lines.append("年龄段：记录值无效，不得推测")
+    else:
+        lines.append("年龄段：记录值无效，不得推测")
     from constitution_store import assessment_view
     constitution_view = assessment_view(rec.raw)
     lines.append("")

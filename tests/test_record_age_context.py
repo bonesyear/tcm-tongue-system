@@ -188,3 +188,41 @@ def test_age_band_restore_preserves_report_and_restores_fingerprint(tmp_path):
     assert current.raw["context"]["age_band"] == "成年"
     assert current.raw["diagnosis"]["report"]["markdown"] == "合成报告"
     assert report_state(current)["stale"] is False
+
+
+from report_store import build_report_input
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("未成年", "年龄段：未成年（仅为用户提供的上下文"),
+    ("成年", "年龄段：成年（仅为用户提供的上下文"),
+    ("老年", "年龄段：老年（仅为用户提供的上下文"),
+    ("不便提供", "年龄段：用户选择不便提供，不得推测"),
+    ("", "年龄段：未提供，不得推测"),
+    ("自定义年龄", "年龄段：记录值无效，不得推测"),
+])
+def test_report_input_age_band_states(value, expected):
+    rec = records_store.DailyRecord({
+        "date": DATE, "observations": {}, "inquiry": {},
+        "context": {"age_band": value, "chief_complaint": "合成主诉不发送",
+                    "medications": "合成用药不发送",
+                    "history_allergies": "合成过敏史不发送"}})
+    text = build_report_input(rec, kb_refs=[])
+    assert expected in text
+    assert "合成主诉不发送" not in text
+    assert "合成用药不发送" not in text
+    assert "合成过敏史不发送" not in text
+    assert text.index("问诊覆盖") < text.index("年龄段：") < text.index("国标体质评估")
+    if value == "自定义年龄":
+        assert value not in text
+
+
+def test_old_generator_report_is_stale():
+    raw = {"date": DATE, "observations": {}, "inquiry": {},
+           "context": {"age_band": "成年"}}
+    raw["diagnosis"] = {"report": {
+        "input_hash": observation_input_hash(records_store.DailyRecord(raw)),
+        "generator_version": "2026-10-27.b07.1"}}
+    assert "生成器版本已变化" in report_state(records_store.DailyRecord(raw))["reasons"]
+    raw["diagnosis"]["report"]["generator_version"] = DERIVED_GENERATOR_VERSION
+    assert report_state(records_store.DailyRecord(raw))["stale"] is False
