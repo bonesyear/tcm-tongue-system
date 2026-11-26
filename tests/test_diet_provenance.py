@@ -71,6 +71,26 @@ def test_prompt_requires_source_bound_amount_and_condition():
     assert "山药 50–100g/日" not in prompt
 
 
+def test_principle_example_cannot_become_standalone_item():
+    principle = _ref(
+        "食疗资料｜气虚质：食养原则｜出处：合成原则来源｜"
+        "原则：宜食用具有益气健脾功效的食物，如黄豆、鸡肉等｜"
+        "项目边界：合成特殊人群、过敏及用药提示。")
+    assert report_store._diet_output_error(
+        _diet("气虚质：食养原则", "未提供"), [principle]) is None
+    error = report_store._diet_output_error(_diet("黄豆", "未提供"), [principle])
+    assert error and "只豁免数量" in error and "具体条目仍须对应当前候选" in error
+
+
+def test_prompt_forbids_splitting_principle_examples():
+    path = os.path.join(_ROOT, "templates", "adaptive_analysis_prompt.md")
+    with open(path, encoding="utf-8") as handle:
+        prompt = handle.read()
+    assert "食物举例只能随所属原则条目保留" in prompt
+    assert "完整名称、来源和项目边界" in prompt
+    assert "不得拆成独立食材条目" in prompt
+
+
 def _report_client(tmp_path, monkeypatch, amount):
     pytest.importorskip("flask")
     import json
