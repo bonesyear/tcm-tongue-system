@@ -1,10 +1,13 @@
 import json
 from pathlib import Path
+import re
 import shutil
 
+import kb_evidence
 import llm_client
 from constitution_store import build_assessment
-from report_store import generate_and_store_report
+from report_store import (
+    _constitution_diet_output_error, _diet_output_error, generate_and_store_report)
 from src.constitution_assessment import CONSTITUTIONS, RULE_ENTRIES
 
 
@@ -20,6 +23,7 @@ def _corpus(tmp_path):
     for constitution in CONSTITUTIONS:
         entries.append(
             f"食疗资料｜{constitution}：{constitution}合成食养｜出处：合成资料｜"
+            "条目类型：日常食材｜"
             f"主要材料：{constitution}食材 10 克｜制作方法：合成制法｜"
             "项目边界：合成特殊人群、过敏及用药提示。")
     diet.write_text("\n".join(entries) + "\n", encoding="utf-8")
@@ -54,7 +58,8 @@ def _assessment(constitution=None, unknown=False, skipped=False):
 
 
 def _run_report(tmp_path, assessment, diet_advice=None, six_diseases="太阴病",
-                configure_kb=None, danger_flags=None, existing_report=False, before=None):
+                configure_kb=None, danger_flags=None, existing_report=False, before=None,
+                diet_choice=None, invalid_selection=False):
     roots = _corpus(tmp_path)
     if configure_kb:
         configure_kb(roots)
@@ -79,10 +84,25 @@ def _run_report(tmp_path, assessment, diet_advice=None, six_diseases="太阴病"
 
     def fake_chat(user_input, *args, **kwargs):
         prompts.append(user_input)
+        candidate_ids = re.findall(r"候选ID：([0-9a-f]{64})", user_input)
+        if invalid_selection:
+            selected = ["0" * 64]
+        elif diet_choice:
+            selected = []
+            for line in user_input.splitlines():
+                if diet_choice in line:
+                    match = re.search(r"候选ID：([0-9a-f]{64})", line)
+                    if match:
+                        selected = [match.group(1)]
+                        break
+            assert selected, diet_choice
+        else:
+            selected = candidate_ids[:1]
         return json.dumps({
             "structured": {
                 "three_views": {}, "four_patterns": {}, "six_diseases": six_diseases,
                 "core_pathomechanism": "",
+                "diet_candidate_ids": selected,
                 "diet_advice": ({"daily_foods": [], "med_foods": [], "avoid": []}
                                 if diet_advice is None else diet_advice),
                 "lifestyle": {},
@@ -163,18 +183,10 @@ def test_wrong_constitution_or_source_is_rejected_without_changing_record(tmp_pa
         ("constitution", "constitution", "阳虚质"),
         ("source", "source", "diet-lifestyle/constitution-diet.md:3"),
     ):
-        assessment = _assessment("气虚质")
-        result, saved, _ = _run_report(
-            tmp_path / name, assessment,
+        _assert_gate_rejects_and_model_diet_not_saved(
+            tmp_path / name, _assessment("气虚质"),
             diet_advice={"daily_foods": [_diet_item(**{field: value})],
                          "med_foods": [], "avoid": []})
-        assert result["ok"] is False
-        assert "体质食养" in result["error"]
-        assert saved == {
-            "date": "2026-11-18", "observations": {}, "inquiry": {},
-            "danger_flags": {"triggered": [], "not_triggered": []},
-            "constitution_assessment": assessment,
-        }
 
 
 def test_unsourced_amount_cross_candidate_frequency_and_missing_safety_are_rejected(tmp_path):
@@ -185,14 +197,10 @@ def test_unsourced_amount_cross_candidate_frequency_and_missing_safety_are_rejec
         ("safety", {"note": "无特殊提示。"}),
     )
     for name, changes in cases:
-        assessment = _assessment("气虚质")
-        result, saved, _ = _run_report(
-            tmp_path / name, assessment,
+        _assert_gate_rejects_and_model_diet_not_saved(
+            tmp_path / name, _assessment("气虚质"),
             diet_advice={"daily_foods": [_diet_item(**changes)],
                          "med_foods": [], "avoid": []})
-        assert result["ok"] is False, name
-        assert "报告未保存" in result["error"]
-        assert "diagnosis" not in saved
 
     result, saved, _ = _run_report(
         tmp_path / "valid", _assessment("气虚质"),
@@ -330,27 +338,44 @@ def test_constitution_entry_anchor_ignores_title_and_explanation_noise(tmp_path)
     assert all(ref["excerpt"].startswith("食疗资料｜阳虚质：") for ref in candidates)
 
 
-def _assert_rejected_unchanged(tmp_path, assessment, diet_advice, configure_kb=None):
+def _assert_gate_rejects_and_model_diet_not_saved(tmp_path, assessment, diet_advice, configure_kb=None):
+    import records_store
+    roots = _corpus(tmp_path / "gate-corpus")
+    if configure_kb:
+        configure_kb(roots)
+    rec = records_store.DailyRecord({"date": "2026-11-18", "observations": {},
+                                     "inquiry": {}, "constitution_assessment": assessment})
+    refs = []
+    if roots.get("diet"):
+        refs = kb_evidence._kb_references(
+            rec, kb_root=roots["diet"], anchor_terms=["食疗"], category="diet")
+    gate_errors = [_diet_output_error({"diet_advice": diet_advice}, refs),
+                   _constitution_diet_output_error({"diet_advice": diet_advice}, refs, rec)]
+    assert any(gate_errors), gate_errors
     before = []
-    result, _, _ = _run_report(
+    result, saved, _ = _run_report(
         tmp_path, assessment, diet_advice=diet_advice, configure_kb=configure_kb,
-        existing_report=True, before=before)
-    assert result["ok"] is False, result
+        existing_report=True, before=before, invalid_selection=True)
     path = tmp_path / "records" / "daily" / "2026-11-18_analysis.json"
-    assert path.read_bytes() == before[0]
+    if result["ok"]:
+        report = saved["diagnosis"]["report"]
+        assert report["diet_status"] in {"candidate_only", "unavailable"}
+        assert report["diet_advice"] == {"daily_foods": [], "med_foods": [], "avoid": []}
+    else:
+        assert path.read_bytes() == before[0]
     assert b"OLD-REPORT" in before[0]
 
 
 def test_unsourced_general_food_amount_is_rejected_and_preserves_old_report(tmp_path):
     item = {"name": "普通合成食品", "nature": "", "purpose": "",
             "amount": "普通合成食品 999 克", "note": "", "constitution": "", "source": ""}
-    _assert_rejected_unchanged(
+    _assert_gate_rejects_and_model_diet_not_saved(
         tmp_path, _assessment("气虚质"),
         {"daily_foods": [item], "med_foods": [], "avoid": []})
 
 
 def test_preparation_text_cannot_be_used_as_constitution_diet_amount(tmp_path):
-    _assert_rejected_unchanged(
+    _assert_gate_rejects_and_model_diet_not_saved(
         tmp_path, _assessment("气虚质"),
         {"daily_foods": [_diet_item(amount="合成制法")], "med_foods": [], "avoid": []})
 
@@ -363,7 +388,7 @@ def test_missing_source_boundary_is_not_a_valid_constitution_candidate(tmp_path)
                             if not part.startswith("项目边界："))
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    _assert_rejected_unchanged(
+    _assert_gate_rejects_and_model_diet_not_saved(
         tmp_path, _assessment("气虚质"),
         {"daily_foods": [_diet_item(note="")], "med_foods": [], "avoid": []},
         configure_kb=remove_boundary)
@@ -376,7 +401,7 @@ def test_blank_provenance_cannot_bypass_unknown_skipped_or_unassessed(tmp_path):
         ("unassessed", None),
     ):
         item = _diet_item(amount="未提供", constitution="", source="")
-        _assert_rejected_unchanged(
+        _assert_gate_rejects_and_model_diet_not_saved(
             tmp_path / name, assessment,
             {"daily_foods": [item], "med_foods": [], "avoid": []})
 
@@ -417,7 +442,7 @@ def test_short_recipe_name_cannot_bypass_unknown_or_missing_candidate(tmp_path):
     for name, assessment, configure in cases:
         item = _diet_item(name="参芪鹌鹑汤", amount="未提供",
                           constitution="", source="")
-        _assert_rejected_unchanged(
+        _assert_gate_rejects_and_model_diet_not_saved(
             tmp_path / name, assessment,
             {"daily_foods": [item], "med_foods": [], "avoid": []},
             configure_kb=configure)
@@ -428,16 +453,24 @@ def test_legal_short_recipe_name_uses_current_candidate_and_provenance(tmp_path)
         path = Path(roots["diet"]) / "diet-lifestyle" / "constitution-diet.md"
         with path.open("a", encoding="utf-8") as handle:
             handle.write("食疗资料｜气虚质：参芪鹌鹑汤｜出处：合成资料｜"
-                         "主要材料：党参 15 克｜项目边界：合成特殊人群、过敏及用药提示。\n")
+                         "条目类型：日常食材｜主要材料：党参 15 克｜"
+                         "项目边界：合成特殊人群、过敏及用药提示。\n")
 
     item = _diet_item(name="参芪鹌鹑汤", amount="未提供",
                       source="diet-lifestyle/constitution-diet.md:10")
     result, saved, _ = _run_report(
         tmp_path, _assessment("气虚质"),
         diet_advice={"daily_foods": [item], "med_foods": [], "avoid": []},
-        configure_kb=add_short_candidate)
+        configure_kb=add_short_candidate, diet_choice="参芪鹌鹑汤")
     assert result["ok"], result
-    assert saved["diagnosis"]["report"]["diet_advice"]["daily_foods"][0] == item
+    saved_item = saved["diagnosis"]["report"]["diet_advice"]["daily_foods"][0]
+    assert saved_item["name"] == "气虚质：参芪鹌鹑汤"
+    assert saved_item["constitution"] == "气虚质"
+    assert saved_item["source"] == "diet-lifestyle/constitution-diet.md:10"
+    assert saved_item["note"] == "合成特殊人群、过敏及用药提示。"
+    assert "党参" in saved_item["amount"]
+    assert re.search(r"党参\s*15\s*克", saved_item["amount"])
+    assert saved_item["amount"] != "未提供"
 
 
 _SHORT_RECIPE_NAMES = {
@@ -464,13 +497,13 @@ def test_all_recipe_short_names_require_candidate_in_every_empty_state(tmp_path)
         for state, assessment, configure in cases:
             item = _diet_item(name=short_name, amount="未提供",
                               constitution="", source="")
-            _assert_rejected_unchanged(
+            _assert_gate_rejects_and_model_diet_not_saved(
                 tmp_path / constitution / state, assessment,
                 {"daily_foods": [item], "med_foods": [], "avoid": []},
                 configure_kb=configure)
 
 
-def test_general_diet_principle_remains_valid_without_candidate(tmp_path):
+def test_general_diet_principle_from_model_is_not_saved_as_structured_item(tmp_path):
     item = {"name": "一般饮食原则", "nature": "资料未载明",
             "purpose": "资料未载明", "amount": "未提供",
             "note": "均衡、规律饮食；具体条目仍需候选。", "constitution": "", "source": ""}
@@ -478,7 +511,10 @@ def test_general_diet_principle_remains_valid_without_candidate(tmp_path):
         tmp_path, None,
         diet_advice={"daily_foods": [item], "med_foods": [], "avoid": []})
     assert result["ok"], result
-    assert saved["diagnosis"]["report"]["diet_advice"]["daily_foods"] == [item]
+    report = saved["diagnosis"]["report"]
+    assert report["diet_status"] in {"candidate_only", "unavailable"}
+    assert report["diet_advice"] == {"daily_foods": [], "med_foods": [], "avoid": []}
+    assert "一般饮食原则" not in json.dumps(saved, ensure_ascii=False)
 
 
 def test_no_hit_diet_status_is_disclosed_on_detail_page(tmp_path):
