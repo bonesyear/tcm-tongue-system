@@ -70,3 +70,49 @@ def build_candidate_inventory(refs):
         if item is not None:
             result.append(item)
     return result
+
+
+MED_WARNING = "此为药材，非日常食材，症状变化或加重时停用并咨询医师"
+
+
+def _degraded(status):
+    notices = {
+        "candidate_only": "本次未生成具体食疗建议；候选资料仅供人工复核。",
+        "unavailable": "食疗资料不可用，本次不显示具体食疗建议或候选。"}
+    return {"diet_advice": {"daily_foods": [], "med_foods": [], "avoid": []},
+            "status": status, "notice": notices[status], "selected_ids": []}
+
+
+def assemble_controlled_diet(selection, inventory, eligible, diet_available):
+    if not diet_available:
+        return _degraded("unavailable")
+    if selection is None:
+        selection = []
+    if not isinstance(selection, list) or len(selection) > 3 \
+            or any(not isinstance(value, str) for value in selection) \
+            or len(set(selection)) != len(selection):
+        return _degraded("candidate_only")
+    if not selection:
+        return _degraded("candidate_only")
+    by_id = {item["id"]: item for item in inventory}
+    if any(value not in by_id for value in selection):
+        return _degraded("candidate_only")
+    chosen = [by_id[value] for value in selection]
+    eligible = set(eligible or ())
+    if any(not item["selectable"] or item["constitution"] not in eligible
+           for item in chosen):
+        return _degraded("candidate_only")
+    result = {"daily_foods": [], "med_foods": [], "avoid": []}
+    for item in chosen:
+        note = item["boundary"]
+        if item["kind"] == "药食同源药材":
+            note = note + "；" + MED_WARNING
+        output = {"name": item["full_name"], "nature": item["nature"],
+                  "purpose": item["purpose"],
+                  "amount": item["amount_text"] or "未提供", "note": note,
+                  "constitution": item["constitution"], "source": item["source"]}
+        group = "med_foods" if item["kind"] == "药食同源药材" else "daily_foods"
+        result[group].append(output)
+    return {"diet_advice": result, "status": "generated",
+            "notice": "具体食疗条目由系统按所选候选原文组装，不构成个体化处方。",
+            "selected_ids": list(selection)}

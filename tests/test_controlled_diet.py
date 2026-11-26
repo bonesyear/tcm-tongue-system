@@ -77,3 +77,67 @@ def test_inventory_ignores_non_diet_and_non_schema_refs():
     inventory = build_candidate_inventory(refs)
     assert len(inventory) == 1
     assert inventory[0]["id"] == candidate_id(refs[0])
+
+
+import pytest
+from diet_control import assemble_controlled_diet
+
+
+def assembled(selection, inventory=None, eligible=None, available=True):
+    return assemble_controlled_diet(
+        selection, build_candidate_inventory(inventory or [ref()]),
+        {"气虚质"} if eligible is None else eligible, available)
+
+
+def test_valid_selection_copies_exact_fields_and_passes_existing_gates():
+    import records_store
+    from report_store import _constitution_diet_output_error, _diet_output_error
+    from test_constitution_report import _assessment
+    source = ref()
+    candidate = describe_candidate(source)
+    result = assembled([candidate["id"]])
+    item = result["diet_advice"]["daily_foods"][0]
+    assert result["status"] == "generated"
+    assert item == {"name": "气虚质：合成食养", "nature": "合成性味",
+                    "purpose": "合成功效", "amount": "主要材料：合成食材 10 克",
+                    "note": "合成边界", "constitution": "气虚质",
+                    "source": "diet-lifestyle/example.md:7"}
+    assert _diet_output_error({"diet_advice": result["diet_advice"]}, [source]) is None
+    rec = records_store.DailyRecord({
+        "date": "2026-11-26", "observations": {},
+        "constitution_assessment": _assessment("气虚质")})
+    assert _constitution_diet_output_error(
+        {"diet_advice": result["diet_advice"]}, [source], rec) is None
+
+
+def test_empty_invalid_duplicate_forged_or_excess_selection_degrades():
+    source = ref()
+    valid = candidate_id(source)
+    cases = [None, [], [valid, valid], ["0" * 64], [valid] * 4,
+             "not-a-list", [valid, "0" * 64], [valid, 42]]
+    for selection in cases:
+        result = assembled(selection)
+        assert result["status"] == "candidate_only"
+        assert result["diet_advice"] == {"daily_foods": [], "med_foods": [], "avoid": []}
+        assert result["selected_ids"] == []
+
+
+def test_untyped_wrong_constitution_or_unavailable_never_generates():
+    untyped_text = ref()["excerpt"].replace("｜条目类型：日常食材", "")
+    untyped = describe_candidate(ref(untyped_text))
+    assert assembled([untyped["id"]], [ref(untyped_text)])["status"] == "candidate_only"
+    source = ref()
+    assert assembled([candidate_id(source)], eligible={"阳虚质"})["status"] == "candidate_only"
+    assert assembled([candidate_id(source)], available=False)["status"] == "unavailable"
+
+
+def test_principle_stays_whole_and_med_kind_has_fixed_warning():
+    principle = ref(ref()["excerpt"].replace("条目类型：日常食材", "条目类型：食养原则"))
+    result = assembled([candidate_id(principle)], [principle])
+    assert result["diet_advice"]["daily_foods"][0]["name"] == "气虚质：合成食养"
+    med = ref(ref()["excerpt"].replace("条目类型：日常食材", "条目类型：药食同源药材"))
+    result = assembled([candidate_id(med)], [med])
+    item = result["diet_advice"]["med_foods"][0]
+    assert "此为药材，非日常食材" in item["note"]
+    assert "合成边界" in item["note"]
+    assert result["diet_advice"]["avoid"] == []
