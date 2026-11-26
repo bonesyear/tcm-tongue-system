@@ -91,6 +91,60 @@ def test_prompt_forbids_splitting_principle_examples():
     assert "不得拆成独立食材条目" in prompt
 
 
+def _principle_ref():
+    ref = _ref(
+        "食疗资料｜平和质：食养原则｜出处：合成原则来源｜"
+        "原则：宜食用具有益气健脾功效的食物，如黄豆、鸡肉等｜"
+        "项目边界：合成边界")
+    ref["domain"] = "diet"
+    return ref
+
+
+def _principle_item(name):
+    return {"diet_advice": {"daily_foods": [{
+        "name": name, "nature": "资料未载明", "purpose": "资料未载明",
+        "amount": "未提供", "note": "合成边界", "constitution": "平和质",
+        "source": "diet-lifestyle/example.md:1"}], "med_foods": [], "avoid": []}}
+
+
+@pytest.mark.parametrize("name", [
+    "平和质：食养原则", "平和质: 食养原则", "平和质食养原则", " 平和质 ： 食养原则 ",
+])
+def test_diet_name_ignores_only_colon_and_whitespace(name):
+    from test_constitution_report import _assessment
+    import records_store
+    ref = _principle_ref()
+    structured = _principle_item(name)
+    assert report_store._diet_output_error(structured, [ref]) is None
+    rec = records_store.DailyRecord({
+        "date": "2026-11-26", "observations": {},
+        "constitution_assessment": _assessment("平和质")})
+    assert report_store._constitution_diet_output_error(structured, [ref], rec) is None
+
+
+@pytest.mark.parametrize("name", ["阳虚质：食养原则", "平和质：食养原则加味", "黄豆"])
+def test_diet_name_normalization_rejects_different_identity(name):
+    error = report_store._diet_output_error(_principle_item(name), [_principle_ref()])
+    assert error and "报告未保存" in error
+
+
+def test_diet_name_normalization_keeps_source_and_constitution_strict():
+    from test_constitution_report import _assessment
+    import records_store
+    rec = records_store.DailyRecord({
+        "date": "2026-11-26", "observations": {},
+        "constitution_assessment": _assessment("平和质")})
+    ref = _principle_ref()
+    wrong_source = _principle_item("平和质食养原则")
+    wrong_source["diet_advice"]["daily_foods"][0]["source"] = "diet-lifestyle/example.md:99"
+    error = report_store._constitution_diet_output_error(wrong_source, [ref], rec)
+    assert error and "来源未对应" in error
+    wrong_constitution = _principle_item("平和质食养原则")
+    wrong_constitution["diet_advice"]["daily_foods"][0]["constitution"] = "阳虚质"
+    error = report_store._constitution_diet_output_error(wrong_constitution, [ref], rec)
+    assert error and "体质" in error
+
+
 def _report_client(tmp_path, monkeypatch, amount):
     pytest.importorskip("flask")
     import json

@@ -20,6 +20,12 @@ def _diet_text(value):
         str.maketrans("０１２３４５６７８９Ｇｇ–—-", "0123456789Gg～～～"))).lower()
 
 
+def _diet_name_text(value):
+    """名称匹配只忽略空白和全／半角冒号，不做其他字符归一化。"""
+    import re
+    return re.sub(r"[\s：:]+", "", str(value)).lower()
+
+
 def _diet_output_error(structured, kb_refs):
     """具体食疗数量必须与同一完整候选的方名和原始数量对应。"""
     diet = structured.get("diet_advice", {})
@@ -40,7 +46,8 @@ def _diet_output_error(structured, kb_refs):
         if len(parts) < 3:
             continue
         full_name = parts[1].strip()
-        names = {full_name, full_name.rsplit("：", 1)[-1].strip()}
+        short_name = full_name.replace(":", "：").rsplit("：", 1)[-1].strip()
+        names = {_diet_name_text(full_name), _diet_name_text(short_name)}
         amount_text = "｜".join(part for part in parts if part.startswith(
             ("主要材料：", "材料与制法：", "用法用量：", "用法用量与禁忌：")))
         candidates.append((names, _diet_text(amount_text)))
@@ -52,6 +59,7 @@ def _diet_output_error(structured, kb_refs):
             if not isinstance(item, dict):
                 return "食疗条目结构不是对象，报告未保存"
             name = str(item.get("name", "")).strip()
+            normalized_name = _diet_name_text(name)
             amount = str(item.get("amount", "")).strip()
             if not name:
                 return "食疗条目缺少名称，报告未保存"
@@ -60,12 +68,13 @@ def _diet_output_error(structured, kb_refs):
             if amount in {"未提供", "资料未载明", "不适用"}:
                 general_principle = name in {"一般饮食原则", "均衡饮食", "规律饮食",
                                            "均衡、规律饮食"}
-                if not general_principle and not any(name in names for names, _ in candidates):
+                if not general_principle and not any(normalized_name in names
+                                                     for names, _ in candidates):
                     return (f"食疗条目“{name[:60]}”的「{amount}」只豁免数量，"
                             "具体条目仍须对应当前候选，报告未保存")
                 continue
             normalized_amount = _diet_text(amount)
-            if not any(name in names and normalized_amount in source_text
+            if not any(normalized_name in names and normalized_amount in source_text
                        for names, source_text in candidates):
                 return (f"食疗条目“{name[:60]}”的数量未能与同一条知识库候选中的"
                         "方名和原始数量对应，报告未保存")
@@ -144,10 +153,12 @@ def _constitution_diet_output_error(structured, kb_refs, rec):
             continue
         parts = ref["excerpt"].split("｜")
         full_name = parts[1].strip()
+        short_name = full_name.replace(":", "：").rsplit("：", 1)[-1].strip()
         amount_text = "｜".join(part for part in parts if part.startswith(
             ("主要材料：", "材料与制法：", "用法用量：", "用法用量与禁忌：")))
         candidates.append({
-            "constitution": constitution, "names": {full_name, full_name.rsplit("：", 1)[-1]},
+            "constitution": constitution,
+            "names": {_diet_name_text(full_name), _diet_name_text(short_name)},
             "source": f"{ref['file']}:{ref['line']}",
             "amount_text": _constitution_diet_text(amount_text),
             "text": _constitution_diet_text(ref["excerpt"]),
@@ -162,10 +173,12 @@ def _constitution_diet_output_error(structured, kb_refs, rec):
             if not isinstance(item, dict):
                 return "食疗条目结构不是对象，报告未保存"
             name = str(item.get("name", "")).strip()
+            normalized_name = _diet_name_text(name)
             constitution = str(item.get("constitution", "")).strip()
             source = str(item.get("source", "")).strip()
             named = next((value for value in CONSTITUTIONS if value in name), "")
-            matches = [candidate for candidate in candidates if name in candidate["names"]]
+            matches = [candidate for candidate in candidates
+                       if normalized_name in candidate["names"]]
             if not matches:
                 if constitution or source or named:
                     return f"体质食养条目“{name[:60]}”未对应本次候选，报告未保存"
