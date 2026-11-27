@@ -205,6 +205,10 @@
   .kb-term::before { content: "命中 "; color: var(--ink-3); }
   .kb-ex { margin: 0; font-size: 13px; color: var(--ink-2); line-height: 1.75; }
   .kb-ex strong { color: var(--cinnabar-deep); font-weight: 600; }
+  .controlled-diet-candidates { margin-top: 12px; }
+  .controlled-diet-candidates > summary { cursor: pointer; overflow-wrap: anywhere; }
+  .controlled-diet-candidate .kb-src, .controlled-diet-raw { overflow-wrap: anywhere; }
+  .controlled-diet-raw { white-space: pre-wrap; }
 </style>
 
 <p style="margin: 0;"><a href="/">‹ 返回记录列表</a></p>
@@ -494,6 +498,7 @@
 
 {% set diet_ready = kb_categories.diet.status == "ready" %}
 {% set formula_ready = kb_categories.formula.status == "ready" %}
+{% set controlled_diet = report and report.diet_mode == "controlled-v1" %}
 
 {% if local_mode %}
 {# 本地规则计算仍可使用，但对应信息只有该类知识库可用时才展示 #}
@@ -634,9 +639,13 @@
   {% elif not report %}
   <p class="faint">该记录无辨证报告（由拍照向导流程生成）。</p>
   {% endif %}
-  {% if report and report.diet_advice and diet_ready %}
+  {% if report and report.diet_advice and diet_ready
+        and (not controlled_diet or report.diet_status == "generated") %}
   <hr class="divider">
   <h3 class="sect-h">饮食建议</h3>
+  {% if controlled_diet and report.diet_status == "generated" %}
+  <div class="alert-note controlled-diet-notice">{{ report.diet_notice }}</div>
+  {% endif %}
   {% if report.diet_advice.daily_foods %}
   <div class="table-scroll">
   <table class="diet-table">
@@ -662,6 +671,29 @@
   </table>
   </div>
   {% endif %}
+  {% endif %}
+  {% if controlled_diet and report.diet_status == "candidate_only" and diet_ready %}
+  <hr class="divider">
+  <h3 class="sect-h">食疗候选资料</h3>
+  <div class="alert-note controlled-diet-notice">{{ report.diet_notice }}</div>
+  {% if controlled_diet_candidates %}
+  <details class="controlled-diet-candidates">
+    <summary>查看本次候选原文（{{ controlled_diet_candidates | length }} 条）</summary>
+    <p class="faint">以下为生成时已保存的候选原文，仅供人工回查，不是处方、固定套餐或个体化建议。</p>
+    <ol class="kb-list">
+      {% for ref in controlled_diet_candidates %}
+      <li class="kb-item controlled-diet-candidate">
+        <div class="kb-meta"><span class="kb-src">来源：{{ ref.file }}:{{ ref.line }}</span></div>
+        <p class="kb-ex controlled-diet-raw">{{ ref.excerpt }}</p>
+      </li>
+      {% endfor %}
+    </ol>
+  </details>
+  {% endif %}
+  {% endif %}
+  {% if controlled_diet and report.diet_status == "unavailable" %}
+  <hr class="divider">
+  <div class="alert-note controlled-diet-notice">{{ report.diet_notice }}</div>
   {% endif %}
   {% if not constitution_ready %}
   <div class="alert-note">缺少中医体质辨证知识库，辨证提要、全案和该类候选参考不可显示。</div>
@@ -711,6 +743,7 @@
   <div class="action-zone" id="action-zone">
     <h3 class="zone-h">方药与调护</h3>
     <div id="formula-slot"></div>
+    {% if not controlled_diet or report.diet_status == "generated" %}
     {% if report.diet_advice.daily_foods %}
     <div class="care-block">
       <h4 class="care-h">调理 · 日常食材</h4>
@@ -755,6 +788,7 @@
       </table>
       </div>
     </div>
+    {% endif %}
     {% endif %}
   </div>
   {% endif %}

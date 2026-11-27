@@ -573,3 +573,129 @@ def test_failure_quarantine_io_error_preserves_original_report_error(
     warning = capsys.readouterr().err
     assert "隔离失败" in warning
     assert raw_output not in warning
+
+
+def _render_controlled_diet_page(tmp_path, report, diet_disabled=False):
+    import json
+    import envfile
+    from app import create_app
+
+    roots = _controlled_corpus(tmp_path)
+    daily, path = _controlled_record(tmp_path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["diagnosis"] = {"report": report}
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    env = tmp_path / "page.env"
+    env.write_text("VISION_DISABLED=1\n", encoding="utf-8")
+    config = {
+        "TCM_KB_ALLOW_EXTERNAL_KB": "1",
+        "TCM_KB_STRICT_CATEGORIES": "1",
+        "LLM_API_KEY": "synthetic",
+        "LLM_MODEL": "synthetic",
+        "LLM_BASE_URL": "http://127.0.0.1/unused",
+        **{f"TCM_KB_{category.upper()}_ROOT": roots[category]
+           for category in ("constitution", "diet", "formula")},
+    }
+    if diet_disabled:
+        config["TCM_KB_DIET_DISABLED"] = "1"
+    envfile.write_env(str(env), config)
+    app = create_app(env_file=str(env), data_root=str(tmp_path))
+    app.config["TESTING"] = True
+    client = app.test_client()
+    client.post("/welcome", headers={"Origin": "http://localhost"})
+    response = client.get("/record/2026-11-18")
+    assert response.status_code == 200
+    return response.get_data(as_text=True), path
+
+
+def _generated_diet_report():
+    return {
+        "markdown": "# 合成报告",
+        "diet_mode": "controlled-v1",
+        "diet_status": "generated",
+        "diet_notice": "具体食疗条目由系统按所选候选原文组装，不构成个体化处方。",
+        "diet_advice": {"daily_foods": [{
+            "name": "气虚质：合成食养", "nature": "合成性味", "purpose": "合成功效",
+            "amount": "主要材料：合成食材 10 克", "note": "合成边界",
+            "constitution": "气虚质", "source": "diet-lifestyle/example.md:7"}],
+            "med_foods": [], "avoid": []},
+        "kb_status": "retrieved",
+        "kb_refs": [ref()],
+    }
+
+
+def test_controlled_diet_status_page_generated(tmp_path):
+    html, _ = _render_controlled_diet_page(tmp_path, _generated_diet_report())
+
+    assert "具体食疗条目由系统按所选候选原文组装" in html
+    assert "气虚质：合成食养" in html
+    assert "主要材料：合成食材 10 克" in html
+    assert "diet-lifestyle/example.md:7" in html
+    assert "合成边界" in html
+    assert '<table class="diet-table"' in html
+    assert '<details class="controlled-diet-candidates"' not in html
+    assert "本次未生成具体食疗建议" not in html
+
+
+def test_controlled_diet_status_page_candidate_only(tmp_path):
+    report = _generated_diet_report()
+    report["diet_status"] = "candidate_only"
+    report["diet_notice"] = "本次未生成具体食疗建议；候选资料仅供人工复核。"
+    report["diet_advice"] = {"daily_foods": [], "med_foods": [], "avoid": []}
+
+    html, _ = _render_controlled_diet_page(tmp_path, report)
+
+    assert "本次未生成具体食疗建议" in html
+    assert "候选资料仅供人工复核" in html
+    assert '<details class="controlled-diet-candidates"' in html
+    assert ref()["excerpt"] in html
+    assert "项目边界：合成边界" in html
+    assert "来源：" in html
+    assert "diet-lifestyle/example.md" in html
+    assert '<table class="diet-table"' not in html
+
+
+@pytest.mark.parametrize("diet_disabled", [False, True])
+def test_controlled_diet_status_page_unavailable(tmp_path, diet_disabled):
+    report = _generated_diet_report()
+    report["diet_status"] = "unavailable"
+    report["diet_notice"] = "食疗资料不可用，本次不显示具体食疗建议或候选。"
+    report["diet_advice"] = {"daily_foods": [{
+        "name": "模型虚构具体建议", "amount": "999克", "source": "伪造:1"}],
+        "med_foods": [], "avoid": []}
+    report["kb_status"] = "no_hits"
+    report["kb_refs"] = [ref()] if diet_disabled else []
+
+    html, _ = _render_controlled_diet_page(
+        tmp_path, report, diet_disabled=diet_disabled)
+
+    assert "食疗资料不可用，本次不显示具体食疗建议或候选" in html
+    assert "模型虚构具体建议" not in html
+    assert '<table class="diet-table"' not in html
+    assert '<details class="controlled-diet-candidates"' not in html
+    assert ref()["excerpt"] not in html
+    if diet_disabled:
+        assert "缺少食疗知识库" in html
+    else:
+        assert "本次未命中知识库条文" in html
+
+
+def test_old_report_diet_rendering_unchanged(tmp_path):
+    import json
+
+    report = _generated_diet_report()
+    for key in ("diet_mode", "diet_status", "diet_notice"):
+        report.pop(key)
+    html, path = _render_controlled_diet_page(tmp_path, report)
+
+    assert "气虚质：合成食养" in html
+    assert "主要材料：合成食材 10 克" in html
+    assert "diet-lifestyle/example.md:7" in html
+    assert '<table class="diet-table"' in html
+    assert '<details class="controlled-diet-candidates"' not in html
+    assert "具体食疗条目由系统按所选候选原文组装" not in html
+    assert "本次未生成具体食疗建议" not in html
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["diagnosis"]["report"] == report
+    assert "diet_mode" not in saved["diagnosis"]["report"]
+    assert "controlled_diet_candidates" not in saved["diagnosis"]["report"]
