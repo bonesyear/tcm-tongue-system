@@ -328,3 +328,248 @@ def test_missing_diet_library_still_rejects_model_diet_and_ids(tmp_path):
 def test_controlled_diet_generator_version():
     from src.derived import DERIVED_GENERATOR_VERSION
     assert DERIVED_GENERATOR_VERSION == "2026-11-26.controlled-diet.1"
+
+
+@pytest.mark.parametrize("marker", [
+    "api_key", "api-key", "Authorization", "sk-", "Bearer", "cookie",
+    "WEB_ADMIN_TOKEN", "admin_password", "管理口令"])
+def test_failure_capture_rejects_sensitive_output(tmp_path, capsys, marker):
+    from report_failures import capture_report_failure
+
+    raw = f"合成失败原文，敏感标记：{marker}，后续内容不得落盘"
+    result = capture_report_failure(
+        str(tmp_path), "2026-06-25", raw, "合成失败", "input-hash", "record-version",
+        "generator", "template", {})
+
+    assert result is None
+    assert not (tmp_path / "records" / "_report_failures").exists()
+    warning = capsys.readouterr().err
+    assert "敏感" in warning
+    assert raw not in warning
+
+
+def test_failure_capture_truncates_and_saves_only_safe_metadata(tmp_path):
+    import hashlib
+    import json
+    import re
+    from pathlib import Path
+    from report_failures import capture_report_failure
+
+    raw = "合成失败" + ("X" * 200100)
+    path = capture_report_failure(
+        str(tmp_path), "2026-06-25", raw, "合成失败", "input-hash", "record-version",
+        "generator", "template",
+        {"diet": {"root": "synthetic-kb-root", "revision": "abc", "status": "ready",
+                  "refs": [{"excerpt": "候选正文不得复制到隔离记录"}],
+                  "api_key": "不得保存此配置字段"}})
+
+    assert path is not None
+    target = tmp_path / "records" / "_report_failures" / "2026-06-25"
+    assert Path(path).parent == target
+    assert re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{32}\.json", Path(path).name)
+    saved = json.loads(Path(path).read_text(encoding="utf-8"))
+    assert set(saved) == {
+        "schema", "date", "error", "input_hash", "record_version",
+        "generator_version", "prompt_template_version", "kb_categories",
+        "raw_output_sha256", "raw_output", "truncated", "created_at"}
+    assert saved["raw_output"] == raw[:200000]
+    assert saved["truncated"] is True
+    assert saved["raw_output_sha256"] == hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    assert saved["kb_categories"] == {
+        "diet": {"root": "synthetic-kb-root", "revision": "abc", "status": "ready"}}
+    serialized = json.dumps(saved, ensure_ascii=False)
+    assert "候选正文不得复制" not in serialized
+    assert "不得保存此配置字段" not in serialized
+
+
+def test_failure_capture_prunes_only_strict_matching_files(tmp_path):
+    import re
+    from report_failures import capture_report_failure
+
+    paths = []
+    for index in range(6):
+        path = capture_report_failure(
+            str(tmp_path), "2026-06-25", f"干净失败{index}", "合成失败", "input",
+            "record", "generator", "template", {})
+        assert path is not None
+        paths.append(path)
+    root = tmp_path / "records" / "_report_failures" / "2026-06-25"
+    unrelated = root / "keep.txt"
+    unrelated.write_text("不要删除", encoding="utf-8")
+    almost_matching = root / "20260101T000000Z-not-a-uuid.json"
+    almost_matching.write_text("也不要删除", encoding="utf-8")
+
+    assert capture_report_failure(
+        str(tmp_path), "2026-06-25", "触发清理", "合成失败", "input",
+        "record", "generator", "template", {}) is not None
+
+    assert len(set(paths)) == 6
+    strict = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{32}\.json")
+    assert len([entry for entry in root.iterdir()
+                if entry.is_file() and strict.fullmatch(entry.name)]) == 5
+    assert unrelated.read_text(encoding="utf-8") == "不要删除"
+    assert almost_matching.read_text(encoding="utf-8") == "也不要删除"
+
+
+def test_failure_capture_io_error_warns_without_raising(tmp_path, capsys):
+    from report_failures import capture_report_failure
+
+    blocked = tmp_path / "blocked"
+    blocked.write_text("保持原样", encoding="utf-8")
+    raw = "干净但无法隔离的合成原文"
+    result = capture_report_failure(
+        str(blocked), "2026-06-25", raw, "原始报告错误", "input",
+        "record", "generator", "template", {})
+
+    assert result is None
+    assert blocked.read_text(encoding="utf-8") == "保持原样"
+    warning = capsys.readouterr().err
+    assert "隔离失败" in warning
+    assert raw not in warning
+
+
+@pytest.mark.parametrize("date_str", ["2026-6-25", "2026-02-30", "../escape", "20261127"])
+def test_failure_capture_rejects_invalid_dates(tmp_path, capsys, date_str):
+    from report_failures import capture_report_failure
+
+    result = capture_report_failure(
+        str(tmp_path), date_str, "干净原文", "原始报告错误", "input",
+        "record", "generator", "template", {})
+
+    assert result is None
+    assert not (tmp_path / "records" / "_report_failures").exists()
+    assert "日期" in capsys.readouterr().err
+
+
+def test_failure_quarantine_preserves_record_and_old_report(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import llm_client
+    from report_store import generate_and_store_report
+
+    roots = _controlled_corpus(tmp_path)
+    daily, path = _controlled_record(tmp_path)
+    original = json.loads(path.read_text(encoding="utf-8"))
+    original["diagnosis"] = {"report": {
+        "markdown": "OLD-REPORT", "generated_at": "2026-01-01T00:00:00+00:00"}}
+    path.write_text(json.dumps(original, ensure_ascii=False, indent=2), encoding="utf-8")
+    before = path.read_bytes()
+    raw_output = "这不是约定的 JSON 双件结构"
+    monkeypatch.setattr(llm_client, "chat", lambda *args, **kwargs: raw_output)
+
+    result = generate_and_store_report(
+        str(daily), str(tmp_path / "records/_backup"), "2026-11-18",
+        lambda: {"model": "synthetic-model", "base_url": "http://127.0.0.1/unused",
+                 "api_key": "DO-NOT-STORE-42", "kb_roots": roots,
+                 "kb_cache_root": str(tmp_path / "cache")})
+
+    assert result["ok"] is False
+    assert "JSON" in result["error"]
+    assert path.read_bytes() == before
+    failure_root = tmp_path / "records" / "_report_failures" / "2026-11-18"
+    failures = list(failure_root.glob("*.json"))
+    assert len(failures) == 1
+    saved = json.loads(failures[0].read_text(encoding="utf-8"))
+    assert saved["raw_output"] == raw_output
+    assert saved["raw_output_sha256"] == hashlib.sha256(
+        raw_output.encode("utf-8")).hexdigest()
+    assert saved["record_version"] == hashlib.sha256(before).hexdigest()
+    assert saved["error"] == result["error"]
+    assert len(saved["input_hash"]) == 64
+    assert saved["generator_version"] == "2026-11-26.controlled-diet.1"
+    serialized = json.dumps(saved, ensure_ascii=False)
+    assert "DO-NOT-STORE-42" not in serialized
+    assert "synthetic-model" not in serialized
+    assert "OLD-REPORT" not in serialized
+    assert not (tmp_path / "records" / "_backup").exists()
+
+
+@pytest.mark.parametrize("mode", ["network", "empty"])
+def test_failure_quarantine_skips_network_and_empty_output(tmp_path, monkeypatch, mode):
+    import llm_client
+    from report_store import generate_and_store_report
+
+    roots = _controlled_corpus(tmp_path)
+    daily, path = _controlled_record(tmp_path)
+    before = path.read_bytes()
+
+    def fake_chat(*args, **kwargs):
+        if mode == "network":
+            raise RuntimeError("合成网络失败")
+        return ""
+
+    monkeypatch.setattr(llm_client, "chat", fake_chat)
+    result = generate_and_store_report(
+        str(daily), str(tmp_path / "records/_backup"), "2026-11-18",
+        lambda: {"model": "synthetic", "base_url": "http://127.0.0.1/unused",
+                 "api_key": "synthetic", "kb_roots": roots,
+                 "kb_cache_root": str(tmp_path / "cache")})
+
+    assert result["ok"] is False
+    assert path.read_bytes() == before
+    assert not (tmp_path / "records" / "_report_failures").exists()
+
+
+def test_failure_quarantine_captures_deterministic_assembly_defect(tmp_path, monkeypatch):
+    import json
+    import diet_control
+    import llm_client
+    from report_store import generate_and_store_report
+
+    roots = _controlled_corpus(tmp_path)
+    daily, path = _controlled_record(tmp_path)
+    before = path.read_bytes()
+    raw_output = json.dumps({"structured": {
+        "three_views": {}, "four_patterns": {}, "six_diseases": "",
+        "core_pathomechanism": "", "lifestyle": {}, "diet_candidate_ids": [],
+        "diet_advice": {"daily_foods": [], "med_foods": [], "avoid": []}},
+        "markdown": "# 合成报告"}, ensure_ascii=False)
+    monkeypatch.setattr(llm_client, "chat", lambda *args, **kwargs: raw_output)
+
+    def broken_assembly(*args, **kwargs):
+        raise RuntimeError("合成组装缺陷")
+
+    monkeypatch.setattr(diet_control, "assemble_controlled_diet", broken_assembly)
+    result = generate_and_store_report(
+        str(daily), str(tmp_path / "records/_backup"), "2026-11-18",
+        lambda: {"model": "synthetic", "base_url": "http://127.0.0.1/unused",
+                 "api_key": "synthetic", "kb_roots": roots,
+                 "kb_cache_root": str(tmp_path / "cache")})
+
+    assert result["ok"] is False
+    assert "确定性组装失败" in result["error"]
+    assert path.read_bytes() == before
+    failure_root = tmp_path / "records" / "_report_failures" / "2026-11-18"
+    failures = list(failure_root.glob("*.json"))
+    assert len(failures) == 1
+    saved = json.loads(failures[0].read_text(encoding="utf-8"))
+    assert saved["raw_output"] == raw_output
+    assert saved["error"] == result["error"]
+
+
+def test_failure_quarantine_io_error_preserves_original_report_error(
+        tmp_path, monkeypatch, capsys):
+    import llm_client
+    from report_store import generate_and_store_report
+
+    roots = _controlled_corpus(tmp_path)
+    daily, path = _controlled_record(tmp_path)
+    before = path.read_bytes()
+    blocked = tmp_path / "records" / "_report_failures"
+    blocked.write_text("隔离目录阻断标记", encoding="utf-8")
+    raw_output = "不合格结构"
+    monkeypatch.setattr(llm_client, "chat", lambda *args, **kwargs: raw_output)
+
+    result = generate_and_store_report(
+        str(daily), str(tmp_path / "records/_backup"), "2026-11-18",
+        lambda: {"model": "synthetic", "base_url": "http://127.0.0.1/unused",
+                 "api_key": "synthetic", "kb_roots": roots,
+                 "kb_cache_root": str(tmp_path / "cache")})
+
+    assert result["ok"] is False
+    assert "JSON" in result["error"]
+    assert path.read_bytes() == before
+    assert blocked.read_text(encoding="utf-8") == "隔离目录阻断标记"
+    warning = capsys.readouterr().err
+    assert "隔离失败" in warning
+    assert raw_output not in warning
