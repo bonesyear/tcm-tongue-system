@@ -1,6 +1,6 @@
 # 年龄段记录闭环 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 在详情页显示并安全修正任意既有记录的年龄段，同时把该字段以最小隐私范围纳入真实报告输入。
 
@@ -44,7 +44,7 @@
 - Consumes: `select_daily_file()`、`read_versioned_json()`、`create_pristine_snapshot()`、`backup_file()`、`validate_candidate()`、`atomic_write_json()`、`time_utils.iso_now()`、`wizard_store.CONTEXT_SPEC`。
 - Produces: `update_age_band(daily_dir: str, backup_dir: str, date_str: str, value: str, client: str = "", timezone_name=None) -> dict`；成功返回 `ok/value/unchanged/errors/warnings/backup`，失败返回 `ok/errors/warnings`。并发冲突抛出既有 `WriteConflictError`，由应用层转换。
 
-- [ ] **Step 1: 写存储、no-op、三种形状和恢复失败测试**
+- [x] **Step 1: 写存储、no-op、三种形状和恢复失败测试**
 
 创建 `tests/test_record_age_context.py`：
 
@@ -186,12 +186,12 @@ def test_age_band_restore_preserves_report_and_restores_fingerprint(tmp_path):
     assert report_state(current)["stale"] is False
 ```
 
-- [ ] **Step 2: 运行测试并确认先失败**
+- [x] **Step 2: 运行测试并确认先失败**
 
 Run: `pytest tests/test_record_age_context.py -q`
 Expected: FAIL，核心原因是 `records_store` 尚无 `update_age_band`。
 
-- [ ] **Step 3: 实现专用写入函数**
+- [x] **Step 3: 实现专用写入函数**
 
 在 `web/records_store.py` 的 `update_observation()` 之后加入：
 
@@ -259,12 +259,12 @@ def update_age_band(daily_dir: str, backup_dir: str, date_str: str,
             "errors": [], "warnings": warnings, "backup": os.path.basename(backup)}
 ```
 
-- [ ] **Step 4: 运行存储测试并确认通过**
+- [x] **Step 4: 运行存储测试并确认通过**
 
 Run: `pytest tests/test_record_age_context.py -q`
 Expected: PASS；如有校验失败，先检查测试记录与真实校验输出，不绕过 `validate_candidate()`。
 
-- [ ] **Step 5: 提交存储任务**
+- [x] **Step 5: 提交存储任务**
 
 ```bash
 git add web/records_store.py tests/test_record_age_context.py
@@ -284,7 +284,7 @@ git commit -m "fix(records): 增加年龄段安全修正写入口"
 - Consumes: Task 1 的记录结构、`DailyRecord`、`build_report_input()`、`report_state()`。
 - Produces: 报告输入固定行 `年龄段：...`；新生成器版本字符串 `2026-11-25.age-band.1`。
 
-- [ ] **Step 1: 添加报告语义失败测试**
+- [x] **Step 1: 添加报告语义失败测试**
 
 把以下测试追加到 `tests/test_record_age_context.py`：
 
@@ -322,12 +322,12 @@ def test_old_generator_report_is_stale():
     assert report_state(records_store.DailyRecord(raw))["stale"] is False
 ```
 
-- [ ] **Step 2: 运行报告测试并确认先失败**
+- [x] **Step 2: 运行报告测试并确认先失败**
 
 Run: `pytest tests/test_record_age_context.py -q -k "report_input_age_band_states or old_generator_report_is_stale"`
 Expected: 六种输入状态失败；旧生成器用例因常量尚未提升而失败。
 
-- [ ] **Step 3: 加入最小报告输入并提升生成器版本**
+- [x] **Step 3: 加入最小报告输入并提升生成器版本**
 
 在 `build_report_input()` 的问诊输出之后加入：
 
@@ -359,12 +359,12 @@ DERIVED_GENERATOR_VERSION = "2026-11-25.age-band.1"
 
 最后 `else` 是防御未知未来选项，禁止未经复核的新选项静默进入模型输入；新增选项时必须同步报告文案和测试。
 
-- [ ] **Step 4: 运行报告与存储测试**
+- [x] **Step 4: 运行报告与存储测试**
 
 Run: `pytest tests/test_record_age_context.py -q`
 Expected: PASS。
 
-- [ ] **Step 5: 提交报告任务**
+- [x] **Step 5: 提交报告任务**
 
 ```bash
 git add web/report_store.py src/derived.py tests/test_record_age_context.py
@@ -384,7 +384,7 @@ git commit -m "fix(report): 将年龄段纳入实际模型输入"
 - Consumes: Task 1 的 `update_age_band()`、现有 `WriteConflictError` errorhandler、Task 2 的报告状态。
 - Produces: `POST /record/<date>/age-band`；JSON 输入 `{"value": "成年"}`；DOM ID `record-head`、`age-band-summary`、`age-band-edit`、`age-band-form`、`age-band-value`、`age-band-save`、`age-band-cancel`、`age-band-error`。
 
-- [ ] **Step 1: 添加 Flask 路由和页面失败测试**
+- [x] **Step 1: 添加 Flask 路由和页面失败测试**
 
 追加到 `tests/test_record_age_context.py`：
 
@@ -462,12 +462,12 @@ def test_age_band_route_conflict_uses_existing_409(tmp_path, monkeypatch):
     assert raw["context"]["age_band"] == "成年"
 ```
 
-- [ ] **Step 2: 运行页面测试并确认先失败**
+- [x] **Step 2: 运行页面测试并确认先失败**
 
 Run: `pytest tests/test_record_age_context.py -q -k "detail_displays or detail_marks or route_set or route_conflict"`
 Expected: 路由返回 404，页面缺少约定 DOM。
 
-- [ ] **Step 3: 增加详情元数据与专用路由**
+- [x] **Step 3: 增加详情元数据与专用路由**
 
 在 `record_detail()` 的 `view = records_store.record_detail(...)` 之后、`render_template()` 之前加入：
 
@@ -509,7 +509,7 @@ Expected: 路由返回 404，页面缺少约定 DOM。
 
 版本冲突无需另写分支，复用应用现有 `WriteConflictError` errorhandler 返回 409。
 
-- [ ] **Step 4: 在详情顶部加入紧凑显示和内联表单**
+- [x] **Step 4: 在详情顶部加入紧凑显示和内联表单**
 
 给日期所在顶部 `<div class="card">` 增加 `id="record-head"`。在覆盖度、置信度等标签所在 `<div>` 之后加入：
 
@@ -586,12 +586,12 @@ Expected: 路由返回 404，页面缺少约定 DOM。
 })();
 ```
 
-- [ ] **Step 5: 运行页面与全部新增测试**
+- [x] **Step 5: 运行页面与全部新增测试**
 
 Run: `pytest tests/test_record_age_context.py -q`
 Expected: PASS。
 
-- [ ] **Step 6: 提交页面任务**
+- [x] **Step 6: 提交页面任务**
 
 ```bash
 git add web/app.py web/templates/record.html tests/test_record_age_context.py
@@ -613,7 +613,7 @@ git commit -m "fix(web): 在详情页展示并修正年龄段"
 - Consumes: Tasks 1–3 的最终路由、页面 ID、输入语义和版本。
 - Produces: 用户可操作的年龄段说明、可复核修复记录及完整验收证据。
 
-- [ ] **Step 1: 同步用户文档**
+- [x] **Step 1: 同步用户文档**
 
 在三份用户文档的实际记录修正／报告章节加入以下含义，保持各文件既有结构，不另建重复章节：
 
@@ -623,12 +623,12 @@ git commit -m "fix(web): 在详情页展示并修正年龄段"
 
 在 `KNOWN_ISSUES.md` 新增已修复条目“年龄段上下文展示与报告输入断裂”，包含通用的现象、可复现证据、根因、影响和处置，不写真实记录内容。`CHANGELOG.md` 写入实际修改和最终测试／浏览器结果；测试数量只复制本次真实输出，不预先填数。
 
-- [ ] **Step 2: 运行文档检查和全量测试**
+- [x] **Step 2: 运行文档检查和全量测试**
 
 Run: `git diff --check && pytest tests/ -q`
 Expected: 全部通过；既有 Windows 无符号链接权限用例如仍跳过，须与实际输出一致，不伪造权限结果。
 
-- [ ] **Step 3: 准备完全隔离的浏览器场景**
+- [x] **Step 3: 准备完全隔离的浏览器场景**
 
 停止当前由本对话启动的正式服务，避免旧进程与新模板混用；不终止其他进程。创建 `private/.age-band-e2e/serve.py`：
 
@@ -667,7 +667,7 @@ serve_http(app, host="127.0.0.1", port=8601)
 Run: `.venv/Scripts/python.exe private/.age-band-e2e/serve.py`
 Expected: 只在 `127.0.0.1:8601` 监听；该进程使用临时数据、公开检索 fixture 和关闭的模型开关。
 
-- [ ] **Step 4: 用实际浏览器验证设置、刷新、取消和清空**
+- [x] **Step 4: 用实际浏览器验证设置、刷新、取消和清空**
 
 用 InAppBrowser 打开 `http://127.0.0.1:8601/record/2026-06-25`，完成三项 welcome 后：
 
@@ -688,7 +688,7 @@ Expected: 只在 `127.0.0.1:8601` 监听；该进程使用临时数据、公开�
 
 Expected: 输出“年龄段输入与其他上下文隔离通过”。
 
-- [ ] **Step 5: 清理隔离场景并提交文档**
+- [x] **Step 5: 清理隔离场景并提交文档**
 
 停止 8601 临时服务，关闭其浏览器页，删除 `private/.age-band-e2e`。确认正式记录目录未被该场景引用或修改。
 
@@ -697,7 +697,7 @@ git add README.md docs/user-guide.md docs/web-quickstart.md CHANGELOG.md docs/KN
 git commit -m "docs(web): 更新年龄段联动说明与验收记录"
 ```
 
-- [ ] **Step 6: 合并本地 main 并恢复正式服务**
+- [x] **Step 6: 合并本地 main 并恢复正式服务**
 
 ```bash
 git status -sb
@@ -707,7 +707,7 @@ git merge --no-ff fix/record-age-context
 
 只合并已验收提交；不加入 `REVIEW_知识库_tcm-tongue-system_v1.21.0_2026-11-21.md`、`records/`、`private/`、`.env` 或其他未授权文件。用 `.venv/Scripts/python.exe scripts/start_web.py` 在后台重新启动正式 8600。
 
-- [ ] **Step 7: 重新生成既定正式报告**
+- [x] **Step 7: 重新生成既定正式报告**
 
 确认 2026-11-19 当前年龄段仍为空时，页面必须显示“未提供”，不得自动恢复历史“成年”。先通过 `records_store.backup_file()` 建立独立安全备份，再走正式 `POST /record/2026-11-19/report` 重新生成一次，不自动重试。
 

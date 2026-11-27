@@ -1,6 +1,6 @@
 # 受控食疗生成 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 让模型只选择当前食疗候选 ID，由确定性代码组装名称、原始数量、来源、体质和边界；资料不足时安全降级为候选卡片。
 
@@ -46,7 +46,7 @@
 - Produces `candidate_id(ref: dict) -> str`、`describe_candidate(ref: dict) -> dict | None`、`build_candidate_inventory(refs: list) -> list[dict]`。
 - 描述字段固定为 `id/category/domain/file/line/excerpt/full_name/short_name/kind/selectable/amount_text/source/constitution/boundary/nature/purpose`。
 
-- [ ] **Step 1: 写候选描述失败测试**
+- [x] **Step 1: 写候选描述失败测试**
 
 创建 `tests/test_controlled_diet.py`：
 
@@ -121,12 +121,12 @@ def test_inventory_ignores_non_diet_and_non_schema_refs():
     assert inventory[0]["id"] == candidate_id(refs[0])
 ```
 
-- [ ] **Step 2: 运行并确认失败**
+- [x] **Step 2: 运行并确认失败**
 
 Run: `pytest tests/test_controlled_diet.py -q`
 Expected: FAIL，`diet_control` 模块不存在。
 
-- [ ] **Step 3: 实现候选描述**
+- [x] **Step 3: 实现候选描述**
 
 创建 `web/diet_control.py`：
 
@@ -198,7 +198,7 @@ def build_candidate_inventory(refs):
     return result
 ```
 
-- [ ] **Step 4: 验证并提交**
+- [x] **Step 4: 验证并提交**
 
 Run: `pytest tests/test_controlled_diet.py -q`
 Expected: PASS。
@@ -220,7 +220,7 @@ git commit -m "feat(report): 建立食疗候选稳定编号与描述"
 - Produces `assemble_controlled_diet(selection, inventory, eligible, diet_available) -> dict`。
 - 返回 `diet_advice/status/notice/selected_ids`；status 仅为 `generated/candidate_only/unavailable`。
 
-- [ ] **Step 1: 写选择、组装和降级失败测试**
+- [x] **Step 1: 写选择、组装和降级失败测试**
 
 追加：
 
@@ -281,12 +281,12 @@ def test_principle_stays_whole_and_med_kind_has_fixed_warning():
     assert "合成边界" in item["note"]
 ```
 
-- [ ] **Step 2: 运行并确认失败**
+- [x] **Step 2: 运行并确认失败**
 
 Run: `pytest tests/test_controlled_diet.py -q`
 Expected: FAIL，缺少 `assemble_controlled_diet`。
 
-- [ ] **Step 3: 实现选择校验和组装**
+- [x] **Step 3: 实现选择校验和组装**
 
 在 `web/diet_control.py` 追加：
 
@@ -337,7 +337,7 @@ def assemble_controlled_diet(selection, inventory, eligible, diet_available):
             "selected_ids": list(selection)}
 ```
 
-- [ ] **Step 4: 验证并提交**
+- [x] **Step 4: 验证并提交**
 
 Run: `pytest tests/test_controlled_diet.py -q`
 Expected: PASS。
@@ -361,7 +361,7 @@ git commit -m "feat(report): 按候选编号确定性组装食疗条目"
 - Consumes Task 1/2 的候选与组装接口。
 - Produces 报告字段 `diet_mode="controlled-v1"`、`diet_status`、`diet_notice`；生成器版本 `2026-11-26.controlled-diet.1`。
 
-- [ ] **Step 1: 写端到端失败测试**
+- [x] **Step 1: 写端到端失败测试**
 
 使用 `test_constitution_report._corpus()` 和 `_assessment()` 创建合成记录；把合成食疗正文补为包含 `条目类型：日常食材`。mock 模型只返回从 prompt 中解析出的候选 ID。测试：
 
@@ -421,16 +421,16 @@ def test_model_only_selects_id_and_free_text_diet_is_ignored(tmp_path):
 
 本测试验证 generated 及模型自由字段忽略；candidate_only 与 unavailable 的页面、缺库拒绝和原记录不变断言在 Task 5 的验收矩阵中执行。
 
-- [ ] **Step 2: 运行并确认失败**
+- [x] **Step 2: 运行并确认失败**
 
 Run: `pytest tests/test_controlled_diet.py -q`
 Expected: 新测试失败，当前管线仍保存模型自由文本或缺少三态元数据。
 
-- [ ] **Step 3: 在模型输入中提供稳定 ID**
+- [x] **Step 3: 在模型输入中提供稳定 ID**
 
 在 `build_report_input()` 内基于当前 `kb_refs` 调用一次 `build_candidate_inventory()`，建立 `(file, line) -> id` 映射；在每个候选参考行的来源末尾追加 `，候选ID：<64位>`。不得重新检索，不把 ID 拼进 excerpt，不改变候选预算。
 
-- [ ] **Step 4: 修改提示词与生成器版本**
+- [x] **Step 4: 修改提示词与生成器版本**
 
 把 `diet_advice` 自由填写规则替换为：
 
@@ -442,7 +442,7 @@ Expected: 新测试失败，当前管线仍保存模型自由文本或缺少三�
 
 在结构化 JSON 示例中增加 `"diet_candidate_ids": []`，保留空 `diet_advice` 结构。将 `DERIVED_GENERATOR_VERSION` 改为 `2026-11-26.controlled-diet.1`。
 
-- [ ] **Step 5: 接入确定性组装与三态元数据**
+- [x] **Step 5: 接入确定性组装与三态元数据**
 
 在模型 JSON 结构校验通过后、既有医学安全校验前：
 
@@ -454,7 +454,7 @@ Expected: 新测试失败，当前管线仍保存模型自由文本或缺少三�
 6. 继续执行现有 `_diet_output_error()` 与 `_constitution_diet_output_error()`；组装器产生的意外校验错误必须失败，不降级。
 7. 在保存报告中写入 `diet_mode="controlled-v1"`、`diet_status`、`diet_notice`。
 
-- [ ] **Step 6: 验证并提交**
+- [x] **Step 6: 验证并提交**
 
 Run: `pytest tests/test_controlled_diet.py tests/test_constitution_report.py tests/test_diet_provenance.py -q`
 Expected: PASS；旧缺库、数量、来源、体质和边界测试不得被删除或放宽。
@@ -476,7 +476,7 @@ git commit -m "feat(report): 接入候选选择与食疗三态生成"
 **Interfaces:**
 - Produces `capture_report_failure(data_root, date_str, raw_output, error, input_hash, record_version, generator_version, prompt_template_version, kb_categories) -> str | None`。
 
-- [ ] **Step 1: 写隔离、截断、保留和失败测试**
+- [x] **Step 1: 写隔离、截断、保留和失败测试**
 
 测试必须覆盖：
 
@@ -518,12 +518,12 @@ def test_failure_capture_truncates_and_prunes(tmp_path):
 
 报告路由还需增加两个断言场景：mock 返回不合格食疗结构时 `ok=False`、原记录不变且隔离文件存在；mock 网络异常时不创建隔离文件。
 
-- [ ] **Step 2: 运行并确认失败**
+- [x] **Step 2: 运行并确认失败**
 
 Run: `pytest tests/test_controlled_diet.py -q -k "failure_capture or failure_quarantine"`
 Expected: FAIL，模块或隔离调用不存在。
 
-- [ ] **Step 3: 实现安全隔离**
+- [x] **Step 3: 实现安全隔离**
 
 `report_failures.py` 必须实现：
 
@@ -537,7 +537,7 @@ Expected: FAIL，模块或隔离调用不存在。
 
 在 `generate_and_store_report()` 取得 `raw_out` 后定义局部 `reject_model_output(error)`，将后续 JSON／结构、缺库、医学安全、食疗同源和候选校验失败的返回统一经过它。网络错误、备份或原子写入错误没有可安全保存的模型原文，不进入该函数。
 
-- [ ] **Step 4: 验证并提交**
+- [x] **Step 4: 验证并提交**
 
 Run: `pytest tests/test_controlled_diet.py -q`
 Expected: PASS；测试输出中不得出现完整敏感样例或私有正文。
@@ -562,19 +562,19 @@ git commit -m "feat(report): 私有隔离失败输出并限制保留范围"
 - Consumes 报告 `diet_mode/status/notice` 和已保存 `kb_refs`。
 - Produces 详情页三态展示；候选卡片 DOM 类 `controlled-diet-candidates`。
 
-- [ ] **Step 1: 写页面失败测试**
+- [x] **Step 1: 写页面失败测试**
 
 - generated：显示确定性组装建议及 `diet_notice`，不显示 candidate_only 警告。
 - candidate_only：显示“本次未生成具体食疗建议”，显示原文、来源和边界的中性候选卡片，不显示具体食材表格。
 - unavailable：不显示具体建议或候选卡片，保留缺库／无命中披露。
 - 无 `diet_mode` 的旧报告按原样渲染，不补写状态。
 
-- [ ] **Step 2: 运行并确认失败**
+- [x] **Step 2: 运行并确认失败**
 
 Run: `pytest tests/test_controlled_diet.py -q -k "diet_status_page or old_report_diet"`
 Expected: FAIL，缺少三态页面。
 
-- [ ] **Step 3: 实现三态视图**
+- [x] **Step 3: 实现三态视图**
 
 在 `record_detail()` 对当前 `display_report` 生成 `controlled_diet_candidates`：只取 `domain=="diet"` 或 `category=="diet"` 的已保存 `kb_refs`，不重新检索、不复制回记录。缺库时为空。
 
@@ -586,7 +586,7 @@ Expected: FAIL，缺少三态页面。
 - unavailable 显示 `report.diet_notice`，候选卡片为空；既有缺库／无命中提示仍显示。
 - 所有状态在桌面和 360px 无横向溢出。
 
-- [ ] **Step 4: 同步文档**
+- [x] **Step 4: 同步文档**
 
 公开文档必须明确：
 
@@ -596,7 +596,7 @@ Expected: FAIL，缺少三态页面。
 
 `KB_AUTHORING.md` 增加同条 `条目类型` 的示例，但不要求用户为了检索而补字段；不修改当前私有知识库。
 
-- [ ] **Step 5: 全量测试和隔离浏览器验收**
+- [x] **Step 5: 全量测试和隔离浏览器验收**
 
 Run: `git diff --check && pytest tests/ -q`
 Expected: 全部通过；既有 Windows 符号链接权限跳过如实保留。
@@ -611,7 +611,7 @@ Expected: 全部通过；既有 Windows 符号链接权限跳过如实保留。
 6. 桌面和 360px 无横向溢出，所有网络请求均为 mock 或本机回环地址。
 7. 清理临时服务、浏览器页和场景目录。
 
-- [ ] **Step 6: 提交并停止在复验门槛**
+- [x] **Step 6: 提交并停止在复验门槛**
 
 ```bash
 git add web/app.py web/templates/record.html README.md docs/user-guide.md docs/KB_AUTHORING.md CHANGELOG.md docs/KNOWN_ISSUES.md tests/test_controlled_diet.py

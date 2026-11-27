@@ -35,6 +35,9 @@ knowledge_base/jingfang_tanyuan_full.md
 # 档案备份目录（含真实病案/姓名，禁止入公开仓库）
 records/_backup/
 
+# 报告失败原文与诊断信息（含健康敏感内容，禁止入公开仓库）
+records/_report_failures/
+
 # Web 层上传的原始照片（健康数据，永不上传）
 records/photos/
 
