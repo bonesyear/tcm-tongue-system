@@ -9,7 +9,7 @@ from .dimensions import DIMENSIONS
 from .scoring import SCORING_RULESET_VERSION
 
 
-DERIVED_GENERATOR_VERSION = "2026-11-25.age-band.1"
+DERIVED_GENERATOR_VERSION = "2026-11-26.controlled-diet.1"
 
 
 def observation_input_hash(rec) -> str:

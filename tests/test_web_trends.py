@@ -124,8 +124,7 @@ def test_report_requires_llm_config(client):
 
 def test_report_contract_writes_structured_and_diet(client, data_root,
                                                     monkeypatch):
-    """JSON 双件契约：structured 回写 pattern_differentiation，diet_advice 落
-    report；第一张卡渲染结构化结论 + 饮食建议，且不再出现方剂块。"""
+    """JSON 双件契约写回结构化结论；无类型食疗候选安全降级且不保存自由文本。"""
     structured = {
         "three_views": {"表里观": "里", "正邪观": "邪实", "津液观": "津亏"},
         "four_patterns": {"水证": "有", "火证": "无", "气证": "无", "血证": "无"},
@@ -164,20 +163,24 @@ def test_report_contract_writes_structured_and_diet(client, data_root,
     assert pat["four_patterns"]["水证"] == "有"
     assert pat["core_pathomechanism"]
     rep = raw["diagnosis"]["report"]
-    assert rep["diet_advice"]["daily_foods"][0]["name"] == "山药"
-    assert rep["diet_advice"]["med_foods"][0]["name"] == "黄芪"
+    assert rep["diet_mode"] == "controlled-v1"
+    assert rep["diet_status"] == "candidate_only"
+    assert rep["diet_advice"] == {"daily_foods": [], "med_foods": [], "avoid": []}
     assert rep["lifestyle"]["作息"] == "亥时前入睡，午后小憩半刻"
     assert rep["lifestyle"]["预期改善"]
     assert "太阴" in rep["markdown"]
 
     html = client.get("/record/2026-06-25").get_data(as_text=True)
-    assert "饮食建议" in html and "山药" in html
-    assert "忌口" in html and "生冷" in html
+    assert "本次未生成具体食疗建议" in html
+    assert '<details class="controlled-diet-candidates"' in html
+    assert "食疗资料｜山药" in html and "食疗资料｜黄芪" in html
+    assert '<table class="diet-table"' not in html
+    assert "生冷" not in html
     assert "太阴病" in html  # 第一张卡的结构化六经
     # 起居情志由 structured.lifestyle 经 Jinja 渲染进提要卡
     assert ">起居情志<" in html and "亥时前入睡" in html and "舌体回缩" in html
     # 四证 / 药食同源药材层 / 方剂块均不在第一张卡（细节只在完整报告卡）；
-    # 数据仍存档（上方 asserts），只是不渲染
+    # 无类型候选只显示原文，模型自由忌口不保存也不渲染。
     assert "水证 · 有" not in html
     assert "此为药材，非日常食材" not in html
     assert "方义：" not in html
