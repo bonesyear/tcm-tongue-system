@@ -459,7 +459,7 @@ def create_app(env_file: str | None = None,
                 elif category in (None, "", "composite") and all_ready:
                     visible_refs.append(ref)
             display_report["kb_refs"] = visible_refs
-        if display_report and display_report.get("diet_mode") == "controlled-v1" \
+        if display_report and display_report.get("diet_mode") in ("controlled-v1", "controlled-v2") \
                 and display_report.get("diet_status") == "candidate_only" \
                 and current_categories["diet"]["status"] == "ready" \
                 and isinstance(display_report.get("kb_refs"), list):

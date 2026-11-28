@@ -66,6 +66,7 @@ def test_prompt_requires_source_bound_amount_and_condition():
     with open(path, encoding="utf-8") as handle:
         prompt = handle.read()
     assert "系统组装后仍执行既有同源、数量、体质与边界校验" in prompt
+    assert "制作方法、用法、功效" in prompt
     assert "不得自行创造 ID" in prompt
     assert "diet_candidate_ids" in prompt
     assert "不得仅凭照片、四证或九种体质推定疾病或指南证型" in prompt
@@ -175,7 +176,7 @@ def _report_client(tmp_path, monkeypatch, amount, selection="valid"):
     (diet / "example.md").write_text(
         "# 合成资料\n\n食疗资料｜气虚质：橘皮饭｜出处：合成资料第 1 页｜"
         "条目类型：日常食材｜主要材料：橘皮 10g，粳米 100g。｜"
-        "制作方法：同粳米煮饭，佐餐食用。｜项目边界：合成边界\n",
+        "制作方法：同粳米煮饭，佐餐食用。｜用法：合成用法｜项目边界：合成边界\n",
         encoding="utf-8")
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     monkeypatch.setenv("LLM_MODEL", "test-model")

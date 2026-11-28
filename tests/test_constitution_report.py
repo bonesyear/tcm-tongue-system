@@ -25,7 +25,7 @@ def _corpus(tmp_path):
             f"食疗资料｜{constitution}：{constitution}合成食养｜出处：合成资料｜"
             "条目类型：日常食材｜"
             f"主要材料：{constitution}食材 10 克｜制作方法：合成制法｜"
-            "项目边界：合成特殊人群、过敏及用药提示。")
+            "用法：合成用法｜项目边界：合成特殊人群、过敏及用药提示。")
     diet.write_text("\n".join(entries) + "\n", encoding="utf-8")
     formula = composite / "formulas" / "formula-system.md"
     formula.parent.mkdir(parents=True)
@@ -454,6 +454,7 @@ def test_legal_short_recipe_name_uses_current_candidate_and_provenance(tmp_path)
         with path.open("a", encoding="utf-8") as handle:
             handle.write("食疗资料｜气虚质：参芪鹌鹑汤｜出处：合成资料｜"
                          "条目类型：日常食材｜主要材料：党参 15 克｜"
+                         "制作方法：合成制法｜用法：合成用法｜"
                          "项目边界：合成特殊人群、过敏及用药提示。\n")
 
     item = _diet_item(name="参芪鹌鹑汤", amount="未提供",

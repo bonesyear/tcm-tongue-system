@@ -115,6 +115,11 @@
   .diet-table:not(.avoid-table) th:nth-child(4), .diet-table:not(.avoid-table) td:nth-child(4) { min-width: 7em; }
   .diet-table:not(.avoid-table) th:nth-child(5), .diet-table:not(.avoid-table) td:nth-child(5) { min-width: 10em; }
   .avoid-table th:nth-child(1), .avoid-table td:nth-child(1) { width: 42%; }
+  .diet-method-row td { background: var(--card-sunken); line-height: 1.7; overflow-wrap: anywhere; }
+  .diet-method-row strong { color: var(--cinnabar-deep); }
+  @media (max-width: 640px) {
+    .diet-method-row td { padding: 8px; white-space: normal; }
+  }
   @media (max-width: 480px) {
     .diet-table { font-size: 13px; }
     .diet-table th, .diet-table td { padding: 5px 7px; }
@@ -498,7 +503,7 @@
 
 {% set diet_ready = kb_categories.diet.status == "ready" %}
 {% set formula_ready = kb_categories.formula.status == "ready" %}
-{% set controlled_diet = report and report.diet_mode == "controlled-v1" %}
+{% set controlled_diet = report and report.diet_mode in ("controlled-v1", "controlled-v2") %}
 
 {% if local_mode %}
 {# 本地规则计算仍可使用，但对应信息只有该类知识库可用时才展示 #}
@@ -649,10 +654,16 @@
   {% if report.diet_advice.daily_foods %}
   <div class="table-scroll">
   <table class="diet-table">
-    <thead><tr><th>食材</th><th>性味</th><th>功效</th><th>分量</th><th>备注</th></tr></thead>
+    <thead><tr><th>食养方案</th><th>性味</th><th>功效</th><th>材料与分量</th><th>备注</th></tr></thead>
     <tbody>
       {% for f in report.diet_advice.daily_foods %}
       <tr><td><b>{{ f.name }}</b>{% if f.constitution and f.source %}<div class="diet-provenance">{{ f.constitution }} · {{ f.source }}</div>{% endif %}</td><td>{{ f.nature }}</td><td>{{ f.purpose }}</td><td>{{ f.amount }}</td><td>{{ f.note }}</td></tr>
+      {% if f.method or f.usage %}
+      <tr class="diet-method-row"><td colspan="5">
+        {% if f.method %}<div><strong>制作方法：</strong>{{ f.method }}</div>{% endif %}
+        {% if f.usage %}<div><strong>用法：</strong>{{ f.usage }}</div>{% endif %}
+      </td></tr>
+      {% endif %}
       {% endfor %}
     </tbody>
   </table>
@@ -746,13 +757,19 @@
     {% if not controlled_diet or report.diet_status == "generated" %}
     {% if report.diet_advice.daily_foods %}
     <div class="care-block">
-      <h4 class="care-h">调理 · 日常食材</h4>
+      <h4 class="care-h">调理 · 日常膳食方案</h4>
       <div class="table-scroll">
       <table class="diet-table">
-        <thead><tr><th>食材</th><th>性味</th><th>功效</th><th>分量</th><th>备注</th></tr></thead>
+        <thead><tr><th>食养方案</th><th>性味</th><th>功效</th><th>材料与分量</th><th>备注</th></tr></thead>
         <tbody>
           {% for f in report.diet_advice.daily_foods %}
           <tr><td><b>{{ f.name }}</b>{% if f.constitution and f.source %}<div class="diet-provenance">{{ f.constitution }} · {{ f.source }}</div>{% endif %}</td><td>{{ f.nature }}</td><td>{{ f.purpose }}</td><td>{{ f.amount }}</td><td>{{ f.note }}</td></tr>
+          {% if f.method or f.usage %}
+          <tr class="diet-method-row"><td colspan="5">
+            {% if f.method %}<div><strong>制作方法：</strong>{{ f.method }}</div>{% endif %}
+            {% if f.usage %}<div><strong>用法：</strong>{{ f.usage }}</div>{% endif %}
+          </td></tr>
+          {% endif %}
           {% endfor %}
         </tbody>
       </table>
@@ -761,13 +778,19 @@
     {% endif %}
     {% if report.diet_advice.med_foods %}
     <div class="care-block">
-      <h4 class="care-h med-h">调理 · 药食同源药材<span class="med-warn">⚠ 药材非日常食材，症状变化或加重时停用并咨询医师</span></h4>
+      <h4 class="care-h med-h">调理 · 药膳方案（含药材）<span class="med-warn">⚠ 药材非日常食材，症状变化或加重时停用并咨询医师</span></h4>
       <div class="table-scroll">
       <table class="diet-table med-table">
-        <thead><tr><th>药材</th><th>性味</th><th>功效</th><th>分量</th><th>注意</th></tr></thead>
+        <thead><tr><th>药膳方案</th><th>性味</th><th>功效</th><th>材料与分量</th><th>注意</th></tr></thead>
         <tbody>
           {% for f in report.diet_advice.med_foods %}
           <tr><td><b>{{ f.name }}</b>{% if f.constitution and f.source %}<div class="diet-provenance">{{ f.constitution }} · {{ f.source }}</div>{% endif %}</td><td>{{ f.nature }}</td><td>{{ f.purpose }}</td><td>{{ f.amount }}</td><td>{{ f.note }}</td></tr>
+          {% if f.method or f.usage %}
+          <tr class="diet-method-row"><td colspan="5">
+            {% if f.method %}<div><strong>制作方法：</strong>{{ f.method }}</div>{% endif %}
+            {% if f.usage %}<div><strong>用法：</strong>{{ f.usage }}</div>{% endif %}
+          </td></tr>
+          {% endif %}
           {% endfor %}
         </tbody>
       </table>

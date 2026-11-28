@@ -163,7 +163,7 @@ def test_report_contract_writes_structured_and_diet(client, data_root,
     assert pat["four_patterns"]["水证"] == "有"
     assert pat["core_pathomechanism"]
     rep = raw["diagnosis"]["report"]
-    assert rep["diet_mode"] == "controlled-v1"
+    assert rep["diet_mode"] == "controlled-v2"
     assert rep["diet_status"] == "candidate_only"
     assert rep["diet_advice"] == {"daily_foods": [], "med_foods": [], "avoid": []}
     assert rep["lifestyle"]["作息"] == "亥时前入睡，午后小憩半刻"

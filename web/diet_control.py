@@ -51,8 +51,13 @@ def describe_candidate(ref):
         constitution = ""
     boundary = _field(parts, "项目边界：")
     amount_text = "｜".join(part for part in parts if part.startswith(AMOUNT_PREFIXES))
+    method = _field(parts, "制作方法：")
+    usage = _field(parts, "用法：")
+    purpose = (_field(parts, "来源所述功效：") or _field(parts, "功效：")
+               or "资料未载明")
     domain = str(ref.get("domain", ""))
-    selectable = bool(kind and boundary and constitution and domain == "diet")
+    complete = kind == "食养原则" or bool(method and usage)
+    selectable = bool(kind and boundary and constitution and domain == "diet" and complete)
     return {
         "id": candidate_id(ref), "category": category or "diet", "domain": domain,
         "file": file_name, "line": line, "excerpt": excerpt,
@@ -60,7 +65,7 @@ def describe_candidate(ref):
         "selectable": selectable, "amount_text": amount_text,
         "source": f"{file_name}:{line}", "constitution": constitution,
         "boundary": boundary, "nature": _field(parts, "性味：") or "资料未载明",
-        "purpose": _field(parts, "功效：") or "资料未载明"}
+        "method": method, "usage": usage, "purpose": purpose}
 
 
 def build_candidate_inventory(refs):
@@ -108,7 +113,8 @@ def assemble_controlled_diet(selection, inventory, eligible, diet_available):
         if item["kind"] == "药食同源药材":
             note = note + "；" + MED_WARNING
         output = {"name": item["full_name"], "nature": item["nature"],
-                  "purpose": item["purpose"],
+                  "purpose": item["purpose"], "method": item["method"],
+                  "usage": item["usage"],
                   "amount": item["amount_text"] or "未提供", "note": note,
                   "constitution": item["constitution"], "source": item["source"]}
         group = "med_foods" if item["kind"] == "药食同源药材" else "daily_foods"

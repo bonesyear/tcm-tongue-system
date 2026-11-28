@@ -147,6 +147,7 @@ def _constitution_diet_output_error(structured, kb_refs, rec):
     if not isinstance(diet, dict):
         return None
     candidates = []
+    from diet_control import describe_candidate
     for ref in kb_refs or []:
         constitution = _constitution_diet_constitution(ref)
         if constitution is None:
@@ -156,6 +157,7 @@ def _constitution_diet_output_error(structured, kb_refs, rec):
         short_name = full_name.replace(":", "：").rsplit("：", 1)[-1].strip()
         amount_text = "｜".join(part for part in parts if part.startswith(
             ("主要材料：", "材料与制法：", "用法用量：", "用法用量与禁忌：")))
+        described = describe_candidate(ref) or {}
         candidates.append({
             "constitution": constitution,
             "names": {_diet_name_text(full_name), _diet_name_text(short_name)},
@@ -163,6 +165,10 @@ def _constitution_diet_output_error(structured, kb_refs, rec):
             "amount_text": _constitution_diet_text(amount_text),
             "text": _constitution_diet_text(ref["excerpt"]),
             "boundary": _constitution_diet_boundary(ref),
+            "kind": described.get("kind"),
+            "method": described.get("method", ""),
+            "usage": described.get("usage", ""),
+            "purpose": described.get("purpose", "资料未载明"),
         })
     eligible = set(_eligible_constitutions(rec))
     for group in ("daily_foods", "med_foods"):
@@ -199,6 +205,20 @@ def _constitution_diet_output_error(structured, kb_refs, rec):
             if amount not in {"未提供", "资料未载明", "不适用"} and \
                     _constitution_diet_text(amount) not in candidate["amount_text"]:
                 return f"体质食养条目“{name[:60]}”的数量未能对应同一来源的材料或用法，报告未保存"
+            if structured.get("diet_mode") == "controlled-v2" \
+                    or "method" in item or "usage" in item:
+                for field, label in (("method", "制作方法"), ("usage", "用法"),
+                                     ("purpose", "功效")):
+                    actual = str(item.get(field, "")).strip()
+                    expected = str(candidate[field]).strip()
+                    if candidate["kind"] == "食养原则" and field in {"method", "usage"}:
+                        if actual:
+                            return f"食养原则不得补写{label}，报告未保存"
+                        continue
+                    if not actual:
+                        return f"食疗条目缺少{label}，报告未保存"
+                    if _constitution_diet_text(actual) != _constitution_diet_text(expected):
+                        return f"食疗条目的{label}未对应同一候选，报告未保存"
             boundary = _constitution_diet_text(candidate["boundary"])
             note = _constitution_diet_text(item.get("note", ""))
             if boundary not in note:
@@ -777,6 +797,7 @@ def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
     except Exception as error:
         return reject_model_output(f"食疗确定性组装失败（{error}），报告未保存")
     structured["diet_advice"] = assembled["diet_advice"]
+    structured["diet_mode"] = "controlled-v2"
     if kb_statuses["constitution"] in missing and any(
             structured.get(key) for key in
             ("three_views", "four_patterns", "six_diseases", "core_pathomechanism")):
@@ -821,7 +842,7 @@ def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
         "kb_root": kb_info["root"],
         "kb_revision": kb_info["revision"],
         "kb_categories": kb_categories,
-        "diet_mode": "controlled-v1",
+        "diet_mode": "controlled-v2",
         "diet_status": assembled["status"],
         "diet_notice": assembled["notice"],
     }
