@@ -15,6 +15,7 @@ _ANCHORS = {
     'formula': ['煎服', '温覆', '方证', '方剂'],
 }
 _ALL_ANCHORS = ['GB/T 46939—2025', '忌口', '适宜', '食疗', '煎服', '温覆', '方证', '方剂']
+_REPORT_ANCHORS = ['GB/T 46939—2025', '煎服', '温覆', '方证', '方剂']
 _DIRECTORIES = {'constitution': 'diagnostics', 'diet': 'diet-lifestyle',
                 'formula': 'formulas'}
 
@@ -119,7 +120,7 @@ def test_default_report_flattens_unified_anchor_terms(tmp_path, monkeypatch):
                  'api_key': 'synthetic', 'kb_roots': roots})
     assert result['ok'], result
     assert seen['roots'] == roots
-    assert seen['anchors'] == _ALL_ANCHORS
+    assert seen['anchors'] == _REPORT_ANCHORS
 
 
 def _generate_report(tmp_path, monkeypatch, roots, injection=None):
@@ -159,7 +160,7 @@ def test_unified_shared_root_excludes_unavailable_category(tmp_path, monkeypatch
     assert {ref['category'] for ref in actual} <= {'constitution', 'diet'}
 
     report = _generate_report(tmp_path, monkeypatch, roots)
-    assert not [ref for ref in report['kb_refs'] if ref['category'] == 'formula']
+    assert not [ref for ref in report.get('kb_refs', []) if ref['category'] == 'formula']
     assert report['kb_categories']['formula']['status'] == 'unconfigured'
 
 
@@ -223,9 +224,11 @@ def test_report_preserves_custom_kb_references(tmp_path, monkeypatch):
                  'term': 'custom', 'category': category}]
 
     report = _generate_report(tmp_path, monkeypatch, roots, injection)
-    assert called == list(_DIRECTORIES)
+    categories = ('constitution', 'formula')
+    assert called == list(categories)
     assert [(ref['file'], ref['category']) for ref in report['kb_refs']] == [
-        (f'{category}.md', category) for category in _DIRECTORIES]
+        (f'{category}.md', category) for category in categories]
+    assert report['kb_categories']['diet']['status'] == 'external'
 
 
 def test_unified_mixed_roots_prefer_dedicated_category(tmp_path):

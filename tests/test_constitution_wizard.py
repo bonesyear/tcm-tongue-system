@@ -271,8 +271,11 @@ def test_complete_assessment_returns_to_record_without_rebuilding(client, data_r
     response = client.post('/wizard/constitution', json={
         'action': 'complete', 'date': _today(), 'return_date': _today()})
     assert response.status_code == 200, response.get_json()
+    assert set(response.get_json()) == {'ok', 'date', 'assessment', 'warnings'}
     raw = _read_record(data_root, _today())
     assert raw['constitution_assessment']['status'] == 'completed'
+    assert 'diet_recommendation' not in raw
+    assert 'diet_recommendation' not in raw['constitution_assessment']
     assert raw['observations'] == before['observations']
     assert raw.get('inquiry') == before.get('inquiry')
     assert raw.get('diagnosis') == before.get('diagnosis')
@@ -366,3 +369,34 @@ def test_complete_assessment_stale_draft_does_not_create_backup(
     assert target.read_bytes() == before
     backups = set(backup_dir.glob('*.bak')) if backup_dir.exists() else set()
     assert backups == set()
+
+
+def test_completed_assessment_returns_to_independent_diet():
+    source = Path("web/static/js/constitution_wizard.js").read_text(encoding="utf-8")
+    assert 'window.location.href = "/record/" + returnDate + "#constitution-diet";' in source
+
+
+def test_constitution_dialog_has_independent_dismiss_control():
+    html = Path("web/templates/wizard.html").read_text(encoding="utf-8")
+    assert html.count('id="constitution-dismiss"') == 1
+    assert 'id="constitution-dismiss" type="button"' in html
+    assert 'aria-label="关闭体质评估并保留草稿"' in html
+    js = Path("web/static/js/constitution_wizard.js").read_text(encoding="utf-8")
+    for fragment in (
+        "function dismissConstitution()",
+        'window.location.href = "/record/" + returnDate + "#constitution-assessment"',
+        'dialog.addEventListener("cancel"',
+        'document.getElementById("constitution-dismiss").addEventListener("click"',
+        "dismissButton.disabled = busy",
+    ):
+        assert fragment in js
+
+
+def test_constitution_dismiss_preserves_complete_contract():
+    js = Path("web/static/js/constitution_wizard.js").read_text(encoding="utf-8")
+    assert 'save({action: "complete", return_date: returnDate})' in js
+    assert 'window.location.href = "/record/" + returnDate + "#constitution-diet"' in js
+    dismiss = js.split("function dismissConstitution()", 1)[1].split(
+        'document.getElementById("constitution-clear")', 1)[0]
+    assert 'action: "complete"' not in dismiss
+    assert 'action: "clear"' not in dismiss

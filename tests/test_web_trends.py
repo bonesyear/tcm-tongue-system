@@ -122,9 +122,8 @@ def test_report_requires_llm_config(client):
     assert "LLM" in resp.get_json()["error"]
 
 
-def test_report_contract_writes_structured_and_diet(client, data_root,
-                                                    monkeypatch):
-    """JSON 双件契约写回结构化结论；无类型食疗候选安全降级且不保存自由文本。"""
+def test_report_contract_externalizes_diet(client, data_root, monkeypatch):
+    """JSON 双件写回结构化结论；模型旧食疗字段被忽略且不保存。"""
     structured = {
         "three_views": {"表里观": "里", "正邪观": "邪实", "津液观": "津亏"},
         "four_patterns": {"水证": "有", "火证": "无", "气证": "无", "血证": "无"},
@@ -163,17 +162,18 @@ def test_report_contract_writes_structured_and_diet(client, data_root,
     assert pat["four_patterns"]["水证"] == "有"
     assert pat["core_pathomechanism"]
     rep = raw["diagnosis"]["report"]
-    assert rep["diet_mode"] == "controlled-v2"
-    assert rep["diet_status"] == "candidate_only"
-    assert rep["diet_advice"] == {"daily_foods": [], "med_foods": [], "avoid": []}
+    assert rep["diet_external"] is True
+    for key in ("diet_advice", "diet_status", "diet_notice", "diet_mode"):
+        assert key not in rep
     assert rep["lifestyle"]["作息"] == "亥时前入睡，午后小憩半刻"
     assert rep["lifestyle"]["预期改善"]
     assert "太阴" in rep["markdown"]
 
     html = client.get("/record/2026-06-25").get_data(as_text=True)
-    assert "本次未生成具体食疗建议" in html
-    assert '<details class="controlled-diet-candidates"' in html
-    assert "食疗资料｜山药" in html and "食疗资料｜黄芪" in html
+    assert 'id="constitution-diet"' in html
+    assert "完成国标体质评估后生成饮食建议" in html
+    assert "本次未生成具体食疗建议" not in html
+    assert "食疗资料｜山药" not in html and "食疗资料｜黄芪" not in html
     assert '<table class="diet-table"' not in html
     assert "生冷" not in html
     assert "太阴病" in html  # 第一张卡的结构化六经
@@ -367,7 +367,9 @@ def test_report_http_uses_unified_and_scopes_category_refs(client, data_root, mo
     for category, info in report['kb_categories'].items():
         expected = [ref for ref in report['kb_refs'] if ref['category'] == category]
         assert info['refs'] == expected
-        assert info['status'] == ('retrieved' if expected else 'no_hits')
+        expected_status = 'external' if category == 'diet' else (
+            'retrieved' if expected else 'no_hits')
+        assert info['status'] == expected_status
 
 
 def test_kb_references_fail_safe(client, data_root, monkeypatch):
@@ -413,9 +415,10 @@ def test_env_file_kb_root_drives_report_and_staleness(tmp_path, data_root, monke
     with open(os.path.join(data_root, 'records', 'daily',
                            '2026-06-25_analysis.json'), encoding='utf-8') as f:
         report = json.load(f)['diagnosis']['report']
-    assert report['kb_status'] == 'retrieved'
+    assert report['kb_status'] == 'no_hits'
     assert report['kb_root'] == str(first)
-    assert report['kb_refs'][0]['excerpt'].endswith('第一份合成资料')
+    assert 'kb_refs' not in report
+    assert report['diet_external'] is True
 
     envfile.write_env(str(env), {'TCM_KB_ROOT': str(second)})
     html = client.get('/record/2026-06-25').get_data(as_text=True)
@@ -446,13 +449,13 @@ def test_no_kb_report_discloses_state_in_prompt_metadata_and_page(
                            '2026-06-25_analysis.json'), encoding='utf-8') as f:
         report = json.load(f)['diagnosis']['report']
     assert report['kb_status'] == 'unconfigured' and report['kb_revision'] == ''
-    assert captured['input'].count('状态：未配置') == 3
+    assert captured['input'].count('状态：未配置') == 2
     assert '不得输出体质、四证、六经等辨证内容' in captured['input']
-    assert '不得输出饮食宜忌或食疗建议' in captured['input']
+    assert '本辨证报告不提供食疗候选' in captured['input']
     assert '不得输出具体方剂、方义或剂量' in captured['input']
     html = client.get('/record/2026-06-25').get_data(as_text=True)
     assert '缺少中医体质辨证知识库' in html
-    assert '缺少食疗知识库' in html and '缺少方剂知识库' in html
+    assert 'id="constitution-diet"' not in html and '缺少方剂知识库' in html
     assert '辨证报告·全案' not in html
 
 
@@ -499,7 +502,7 @@ def test_missing_formula_rejects_formula_output_without_saving(
     assert '缺少方剂知识库' in html
 
 
-def test_missing_diet_or_constitution_rejects_structured_output(tmp_path, monkeypatch):
+def test_external_diet_ignored_but_missing_constitution_rejected(tmp_path, monkeypatch):
     monkeypatch.delenv('TCM_KB_ROOT', raising=False)
     daily = tmp_path / 'records' / 'daily'
     daily.mkdir(parents=True)
@@ -508,8 +511,7 @@ def test_missing_diet_or_constitution_rejects_structured_output(tmp_path, monkey
     with open(daily / '2026-06-25_analysis.json', 'w', encoding='utf-8') as f:
         json.dump(raw, f, ensure_ascii=False)
     cases = [
-        ({'diet_advice': {'daily_foods': [{'name': '合成食材', 'amount': '未提供'}]}},
-         '缺少食疗知识库'),
+        ({'diet_advice': {'daily_foods': [{'name': '合成食材', 'amount': '未提供'}]}}, None),
         ({'six_diseases': '太阴'}, '缺少中医体质辨证知识库'),
     ]
     for structured, expected in cases:
@@ -517,7 +519,13 @@ def test_missing_diet_or_constitution_rejects_structured_output(tmp_path, monkey
         result = trends_store.generate_and_store_report(
             str(daily), str(tmp_path / 'records' / '_backup'), '2026-06-25',
             lambda: ('m', 'u', 'k'))
-        assert result['ok'] is False and expected in result['error']
+        if expected is None:
+            assert result['ok'], result
+            report = json.loads((daily / '2026-06-25_analysis.json').read_text(
+                encoding='utf-8'))['diagnosis']['report']
+            assert report['diet_external'] is True and 'diet_advice' not in report
+        else:
+            assert result['ok'] is False and expected in result['error']
 
 
 def test_configured_kb_without_hits_has_distinct_status(tmp_path, data_root, monkeypatch):
@@ -926,7 +934,8 @@ def test_report_does_not_fallback_to_ignored_external_env(
         report = json.load(file)["diagnosis"]["report"]
     assert report["kb_status"] == "unconfigured"
     assert all(info["status"] == "unconfigured"
-               for info in report["kb_categories"].values())
+               for category, info in report["kb_categories"].items() if category != "diet")
+    assert report["kb_categories"]["diet"]["status"] == "external"
     assert "kb_refs" not in report
     assert marker not in captured["input"]
-    assert captured["input"].count("状态：未配置") == 3
+    assert captured["input"].count("状态：未配置") == 2

@@ -55,8 +55,9 @@ def describe_candidate(ref):
     usage = _field(parts, "用法：")
     purpose = (_field(parts, "来源所述功效：") or _field(parts, "功效：")
                or "资料未载明")
+    principle = _field(parts, "原则：") or _field(parts, "忠实摘要：")
     domain = str(ref.get("domain", ""))
-    complete = kind == "食养原则" or bool(method and usage)
+    complete = bool(principle) if kind == "食养原则" else bool(method and usage)
     selectable = bool(kind and boundary and constitution and domain == "diet" and complete)
     return {
         "id": candidate_id(ref), "category": category or "diet", "domain": domain,
@@ -65,7 +66,8 @@ def describe_candidate(ref):
         "selectable": selectable, "amount_text": amount_text,
         "source": f"{file_name}:{line}", "constitution": constitution,
         "boundary": boundary, "nature": _field(parts, "性味：") or "资料未载明",
-        "method": method, "usage": usage, "purpose": purpose}
+        "method": method, "usage": usage, "purpose": purpose,
+        "principle": principle}
 
 
 def build_candidate_inventory(refs):
@@ -86,6 +88,42 @@ def _degraded(status):
         "unavailable": "食疗资料不可用，本次不显示具体食疗建议或候选。"}
     return {"diet_advice": {"daily_foods": [], "med_foods": [], "avoid": []},
             "status": status, "notice": notices[status], "selected_ids": []}
+
+
+def candidate_to_advice(item):
+    if not isinstance(item, dict) or not item.get("selectable"):
+        raise ValueError("不完整候选不能自动采用")
+    note = item["boundary"]
+    if item["kind"] == "药食同源药材":
+        note = note + "；" + MED_WARNING
+    output = {
+        "name": item["full_name"], "nature": item["nature"],
+        "purpose": item["purpose"], "method": item["method"],
+        "usage": item["usage"], "principle": item["principle"],
+        "amount": ("不适用" if item["kind"] == "食养原则"
+                   else item["amount_text"] or "未提供"),
+        "note": note, "constitution": item["constitution"],
+        "source": item["source"],
+    }
+    group = "med_foods" if item["kind"] == "药食同源药材" else "daily_foods"
+    return group, output
+
+
+def assemble_automatic_diet(inventory, eligible):
+    eligible = set(eligible or ())
+    selected = [item for item in inventory
+                if item["selectable"] and item["constitution"] in eligible]
+    result = {"daily_foods": [], "med_foods": [], "avoid": []}
+    selected_ids = []
+    for item in selected:
+        group, output = candidate_to_advice(item)
+        result[group].append(output)
+        selected_ids.append(item["id"])
+    selected_keys = {item["id"] for item in selected}
+    candidates = [item for item in inventory
+                  if item["constitution"] in eligible and item["id"] not in selected_keys]
+    return {"diet_advice": result, "selected_ids": selected_ids,
+            "candidates": candidates}
 
 
 def assemble_controlled_diet(selection, inventory, eligible, diet_available):
@@ -109,15 +147,7 @@ def assemble_controlled_diet(selection, inventory, eligible, diet_available):
         return _degraded("candidate_only")
     result = {"daily_foods": [], "med_foods": [], "avoid": []}
     for item in chosen:
-        note = item["boundary"]
-        if item["kind"] == "药食同源药材":
-            note = note + "；" + MED_WARNING
-        output = {"name": item["full_name"], "nature": item["nature"],
-                  "purpose": item["purpose"], "method": item["method"],
-                  "usage": item["usage"],
-                  "amount": item["amount_text"] or "未提供", "note": note,
-                  "constitution": item["constitution"], "source": item["source"]}
-        group = "med_foods" if item["kind"] == "药食同源药材" else "daily_foods"
+        group, output = candidate_to_advice(item)
         result[group].append(output)
     return {"diet_advice": result, "status": "generated",
             "notice": "具体食疗条目由系统按所选候选原文组装，不构成个体化处方。",

@@ -208,8 +208,10 @@ def test_detail_local_mode_replaces_report_cards(client, tmp_path):
     assert "水证倾向" in html and "血证倾向" in html
     assert "偏胖大" in html and "内置规则" in html
     assert "KB L50" not in html and "diet-therapy.md" not in html
-    assert "饮食建议边界（内置规则，非当前知识库引用）" in html
-    assert "具体食疗方须另有合格资料" in html
+    assert 'id="constitution-diet"' in html
+    assert "完成国标体质评估后生成饮食建议" in html
+    assert "饮食建议边界（内置规则，非当前知识库引用）" not in html
+    assert "具体食疗方须另有合格资料" not in html
     assert "甘淡利湿" not in html
     assert "明日问诊优先项" in html and "口渴？" in html
     assert "辨证报告·提要" not in html and "辨证报告·全案" not in html

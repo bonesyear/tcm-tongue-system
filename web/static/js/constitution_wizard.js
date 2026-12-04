@@ -12,6 +12,21 @@ function initConstitutionWizard() {
   var errorBox = document.getElementById("constitution-error");
   var params = new URLSearchParams(window.location.search);
   var returnDate = params.get("return_date");
+  var dismissButton = document.getElementById("constitution-dismiss");
+
+  function hasValidReturnDate(value) {
+    return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  }
+
+  function dismissConstitution() {
+    if (busy) return;
+    if (hasValidReturnDate(returnDate)) {
+      window.location.href = "/record/" + returnDate + "#constitution-assessment";
+      return;
+    }
+    dialog.close();
+    document.getElementById("constitution-open").focus({preventScroll: true});
+  }
 
   function applicable(entry) {
     return (entry.gender_condition === "female_only" && assessment.gender === "female") ||
@@ -109,6 +124,7 @@ function initConstitutionWizard() {
   }
 
   function render() {
+    dismissButton.disabled = busy;
     dialog.querySelectorAll("[data-gender]").forEach(function (button) {
       var selected = button.getAttribute("data-gender") === assessment.gender;
       button.setAttribute("aria-pressed", String(selected));
@@ -199,6 +215,11 @@ function initConstitutionWizard() {
       if (!busy) save({action: "gender", gender: button.getAttribute("data-gender")});
     });
   });
+  document.getElementById("constitution-dismiss").addEventListener("click", dismissConstitution);
+  dialog.addEventListener("cancel", function (event) {
+    event.preventDefault();
+    dismissConstitution();
+  });
   document.getElementById("constitution-clear").addEventListener("click", function () {
     if (!busy && confirm("仅清除本次国标体质评估，保留其他观察与六经问诊。确定？")) {
       save({action: "clear"});
@@ -220,7 +241,7 @@ function initConstitutionWizard() {
       return;
     }
     save({action: "complete", return_date: returnDate}).then(function (data) {
-      if (data && data.ok) window.location.href = "/record/" + returnDate;
+      if (data && data.ok) window.location.href = "/record/" + returnDate + "#constitution-diet";
     });
   });
   dialog.addEventListener("close", function () {

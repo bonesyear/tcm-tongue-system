@@ -61,15 +61,15 @@ def test_diet_amount_rejects_empty_amount_and_malformed_list():
     assert "不是列表" in report_store._diet_output_error(structured, [ORANGE])
 
 
-def test_prompt_requires_source_bound_amount_and_condition():
+def test_prompt_externalizes_source_bound_diet():
     path = os.path.join(_ROOT, "templates", "adaptive_analysis_prompt.md")
     with open(path, encoding="utf-8") as handle:
         prompt = handle.read()
-    assert "系统组装后仍执行既有同源、数量、体质与边界校验" in prompt
-    assert "制作方法、用法、功效" in prompt
-    assert "不得自行创造 ID" in prompt
-    assert "diet_candidate_ids" in prompt
+    assert "structured 不输出任何食疗字段" in prompt
+    assert "饮食建议由独立视图" in prompt
     assert "不得仅凭照片、四证或九种体质推定疾病或指南证型" in prompt
+    for legacy in ("diet_candidate_ids", "diet_advice", "候选ID"):
+        assert legacy not in prompt
     assert "库内推荐方有具体分量" not in prompt
     assert "山药 50–100g/日" not in prompt
 
@@ -85,13 +85,18 @@ def test_principle_example_cannot_become_standalone_item():
     assert error and "只豁免数量" in error and "具体条目仍须对应当前候选" in error
 
 
-def test_prompt_forbids_splitting_principle_examples():
-    path = os.path.join(_ROOT, "templates", "adaptive_analysis_prompt.md")
-    with open(path, encoding="utf-8") as handle:
-        prompt = handle.read()
-    assert "食物举例只能随所属原则条目保留" in prompt
-    assert "完整名称、来源和项目边界" in prompt
-    assert "不得拆成独立食材条目" in prompt
+def test_principle_examples_stay_in_independent_candidate():
+    from diet_control import assemble_automatic_diet, build_candidate_inventory
+    source = _principle_ref()
+    source["excerpt"] = source["excerpt"].replace(
+        "项目边界：", "条目类型：食养原则｜项目边界：")
+    result = assemble_automatic_diet(
+        build_candidate_inventory([source]), {"平和质"})
+    items = result["diet_advice"]["daily_foods"]
+    assert len(items) == 1
+    assert items[0]["name"] == "平和质：食养原则"
+    assert "黄豆" in items[0]["principle"] and "鸡肉" in items[0]["principle"]
+    assert len(result["selected_ids"]) == 1
 
 
 def _principle_ref():
@@ -151,7 +156,6 @@ def test_diet_name_normalization_keeps_source_and_constitution_strict():
 def _report_client(tmp_path, monkeypatch, amount, selection="valid"):
     pytest.importorskip("flask")
     import json
-    import re
     import shutil
     import llm_client
     from app import create_app
@@ -195,8 +199,7 @@ def _report_client(tmp_path, monkeypatch, amount, selection="valid"):
     }
 
     def controlled_chat(prompt, *args, **kwargs):
-        ids = re.findall(r"候选ID：([0-9a-f]{64})", prompt)
-        structured["diet_candidate_ids"] = ["0" * 64] if selection == "forged" else ids[:1]
+        structured["diet_candidate_ids"] = ["0" * 64] if selection == "forged" else []
         return json.dumps({"structured": structured, "markdown": "# 合成报告\n\n饮食资料。"})
 
     monkeypatch.setattr(llm_client, "chat", controlled_chat)
@@ -213,13 +216,14 @@ def test_report_route_accepts_amount_from_actual_candidate(tmp_path, monkeypatch
     assert response.status_code == 200, response.get_json()
     import json
     report = json.loads(record_path.read_text(encoding="utf-8"))["diagnosis"]["report"]
-    assert report["diet_status"] == "generated"
-    item = report["diet_advice"]["daily_foods"][0]
-    assert item["name"] == "气虚质：橘皮饭"
-    assert item["source"] == "diet-lifestyle/example.md:3"
-    assert item["note"] == "合成边界"
-    assert item["amount"].startswith("主要材料：橘皮")
-    assert "10g" in item["amount"] and "粳米" in item["amount"]
+    assert report["diet_external"] is True
+    assert "diet_advice" not in report
+    html = client.get("/record/2026-06-25").get_data(as_text=True)
+    assert "气虚质：橘皮饭" in html
+    assert "diet-lifestyle/example.md:3" in html
+    assert "合成边界" in html
+    assert "主要材料：橘皮" in html
+    assert "10g" in html and "粳米" in html
 
 
 def test_report_route_ignores_changed_model_amount(tmp_path, monkeypatch):
@@ -229,23 +233,27 @@ def test_report_route_ignores_changed_model_amount(tmp_path, monkeypatch):
     import json
     saved = json.loads(record_path.read_text(encoding="utf-8"))
     report = saved["diagnosis"]["report"]
-    assert report["diet_status"] == "generated"
-    item = report["diet_advice"]["daily_foods"][0]
-    assert "15g" not in item["amount"]
-    assert "10g" in item["amount"]
+    assert report["diet_external"] is True
+    assert "diet_advice" not in report
     assert "橘皮15g" not in json.dumps(saved, ensure_ascii=False)
+    html = client.get("/record/2026-06-25").get_data(as_text=True)
+    assert "10g" in html and "粳米" in html
+    assert "橘皮15g" not in html
 
 
-def test_report_route_invalid_id_is_candidate_only_without_partial_acceptance(tmp_path, monkeypatch):
+def test_report_route_ignores_forged_model_id_and_keeps_independent_candidate(tmp_path, monkeypatch):
     client, record_path = _report_client(
         tmp_path, monkeypatch, "橘皮15g、粳米100g", selection="forged")
     response = client.post("/record/2026-06-25/report")
     assert response.status_code == 200, response.get_json()
     import json
     report = json.loads(record_path.read_text(encoding="utf-8"))["diagnosis"]["report"]
-    assert report["diet_status"] == "candidate_only"
-    assert report["diet_advice"] == {"daily_foods": [], "med_foods": [], "avoid": []}
+    assert report["diet_external"] is True
+    for key in ("diet_advice", "diet_status", "diet_notice"):
+        assert key not in report
     assert "橘皮15g" not in json.dumps(report, ensure_ascii=False)
+    html = client.get("/record/2026-06-25").get_data(as_text=True)
+    assert "气虚质：橘皮饭" in html and "10g" in html
 
 
 def test_constitution_recipe_name_and_amount_share_one_candidate():

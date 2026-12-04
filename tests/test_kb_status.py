@@ -57,7 +57,7 @@ def test_settings_and_local_report_explicitly_handle_no_kb(tmp_path, monkeypatch
     client.post('/demo')
     detail = client.get('/record/2026-06-25').get_data(as_text=True)
     assert '缺少中医体质辨证知识库' in detail
-    assert '缺少食疗知识库' in detail
+    assert 'id="constitution-diet"' not in detail
     assert '通用边界 · 宜' not in detail
     assert '<h3 class="sect-h">四证聚类</h3>' not in detail
     assert 'diet-therapy.md' not in detail and 'KB L' not in detail
@@ -151,15 +151,16 @@ def test_local_sections_follow_each_category_availability(tmp_path, monkeypatch)
     client.post('/demo')
     detail = client.get('/record/2026-06-25').get_data(as_text=True)
     assert '体质格局倾向' in detail and '四证聚类' in detail
-    assert '缺少食疗知识库' in detail and '通用边界 · 宜' not in detail
+    assert '完成国标体质评估后生成饮食建议' in detail
+    assert '通用边界 · 宜' not in detail
 
     envfile.write_env(str(env), {
         'TCM_KB_CONSTITUTION_ROOT': '', 'TCM_KB_DIET_ROOT': str(diet)})
     detail = client.get('/record/2026-06-25').get_data(as_text=True)
     assert '缺少中医体质辨证知识库' in detail
     assert '体质格局倾向' not in detail
-    assert '饮食建议边界（内置规则，非当前知识库引用）' in detail
-    assert '通用边界 · 宜' in detail
+    assert '饮食建议边界（内置规则，非当前知识库引用）' not in detail
+    assert '通用边界 · 宜' not in detail
 
 
 def test_strict_mode_toggle_disables_and_restores_legacy_fallback(tmp_path, monkeypatch):
@@ -320,9 +321,10 @@ def _legacy_report_client(tmp_path, monkeypatch):
 def _assert_legacy_baseline(html):
     assert 'CONSTITUTION_SUMMARY' in html
     assert '辨证报告·全案' in html and 'FORMULA_MARKDOWN' in html
-    assert 'DIET_STRUCTURED' in html
-    for marker in ('CONSTITUTION_REF', 'DIET_REF', 'FORMULA_REF', 'UNCATEGORIZED_REF'):
+    assert 'DIET_STRUCTURED' not in html
+    for marker in ('CONSTITUTION_REF', 'FORMULA_REF', 'UNCATEGORIZED_REF'):
         assert marker in html
+    assert 'DIET_REF' not in html
 
 
 def test_legacy_report_hides_full_report_and_refs_without_constitution(tmp_path, monkeypatch):
@@ -339,15 +341,15 @@ def test_legacy_report_hides_full_report_and_refs_without_constitution(tmp_path,
     assert 'CONSTITUTION_REF' not in html
 
 
-def test_diet_summary_does_not_depend_on_constitution(tmp_path, monkeypatch):
+def test_diet_summary_is_hidden_with_constitution(tmp_path, monkeypatch):
     import envfile
     client, env = _legacy_report_client(tmp_path, monkeypatch)
     envfile.write_env(str(env), {'TCM_KB_CONSTITUTION_DISABLED': '1'})
 
     html = client.get('/record/2026-06-25').get_data(as_text=True)
 
-    assert '<h3 class="sect-h">饮食建议</h3>' in html
-    assert 'DIET_STRUCTURED' in html
+    assert 'id="constitution-diet"' not in html
+    assert 'DIET_STRUCTURED' not in html
 
 
 def test_legacy_report_filters_disabled_diet_refs(tmp_path, monkeypatch):
@@ -375,7 +377,7 @@ def test_missing_formula_hides_full_report_but_keeps_other_summaries(tmp_path, m
     assert '缺少方剂知识库' in html
     assert '辨证报告·全案' not in html and 'FORMULA_MARKDOWN' not in html
     assert 'FORMULA_REF' not in html
-    assert 'CONSTITUTION_SUMMARY' in html and 'DIET_STRUCTURED' in html
+    assert 'CONSTITUTION_SUMMARY' in html and 'DIET_STRUCTURED' not in html
 
     envfile.write_env(str(env), {'TCM_KB_FORMULA_DISABLED': ''})
     _assert_legacy_baseline(client.get('/record/2026-06-25').get_data(as_text=True))
@@ -465,7 +467,7 @@ def _assert_strict_report_regeneration(tmp_path, monkeypatch, *, modern):
     prompt_modes = []
 
     def fake_chat(user_input, *args, **kwargs):
-        strict = user_input.count('状态：未配置') == 3
+        strict = user_input.count('状态：未配置') == 2
         prompt_modes.append('strict' if strict else 'composite')
         structured = {} if strict else {
             'three_views': {}, 'four_patterns': {},
@@ -513,7 +515,9 @@ def _assert_strict_report_regeneration(tmp_path, monkeypatch, *, modern):
             stored = regenerated['kb_categories'][category]
             assert (stored['root'], stored['revision']) == \
                 (info['root'], info['revision']), category
-            if target_strict:
+            if category == 'diet':
+                assert stored['status'] == 'external'
+            elif target_strict:
                 assert stored['status'] == 'unconfigured', category
             else:
                 assert stored['status'] in ('retrieved', 'no_hits'), category
@@ -626,20 +630,21 @@ def test_switches_control_local_sections_without_changing_dedicated_roots(tmp_pa
     def detail():
         return client.get('/record/2026-06-25').get_data(as_text=True)
 
-    assert '体质格局倾向' in detail() and '通用边界 · 宜' in detail()
+    assert '体质格局倾向' in detail() and '通用边界 · 宜' not in detail()
     client.post('/settings/toggle', json={'target': 'kb_composite', 'enabled': False})
-    assert '体质格局倾向' in detail() and '通用边界 · 宜' in detail()
+    assert '体质格局倾向' in detail() and '通用边界 · 宜' not in detail()
 
     client.post('/settings/toggle', json={'target': 'kb_categories', 'enabled': False})
     html = detail()
     assert '体质格局倾向' not in html and '<h3 class="sect-h">四证聚类</h3>' not in html
-    assert '缺少中医体质辨证知识库' in html and '缺少食疗知识库' in html
+    assert '缺少中医体质辨证知识库' in html
+    assert 'id="constitution-diet"' not in html
     assert '通用边界 · 宜' not in html
 
     client.post('/settings/toggle', json={'target': 'kb_categories', 'enabled': True})
-    assert '体质格局倾向' in detail() and '通用边界 · 宜' in detail()
+    assert '体质格局倾向' in detail() and '通用边界 · 宜' not in detail()
     envfile.write_env(str(env), {
         'TCM_KB_CONSTITUTION_ROOT': '', 'TCM_KB_DIET_ROOT': ''})
     assert '体质格局倾向' not in detail() and '通用边界 · 宜' not in detail()
     client.post('/settings/toggle', json={'target': 'kb_composite', 'enabled': True})
-    assert '体质格局倾向' in detail() and '通用边界 · 宜' in detail()
+    assert '体质格局倾向' in detail() and '通用边界 · 宜' not in detail()

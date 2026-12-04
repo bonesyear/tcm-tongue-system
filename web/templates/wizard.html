@@ -95,6 +95,15 @@
   #constitution-modal::backdrop {
     background: rgba(46, 42, 35, .45); overflow: hidden; overscroll-behavior: contain;
   }
+  .constitution-dialog-head {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 10px 16px;
+  }
+  .constitution-dialog-head h2 { margin: 0; min-width: 0; }
+  .constitution-dialog-head .btn { flex: none; }
+  @media (max-width: 390px) {
+    .constitution-dialog-head { align-items: flex-start; }
+  }
   #constitution-genders { display: flex; flex-wrap: wrap; gap: 8px; border: 0; padding: 0; }
   #constitution-genders legend { font-weight: 700; margin-bottom: 7px; }
   #constitution-genders button[aria-pressed="true"],
@@ -304,7 +313,11 @@
 </div>
 
 <dialog id="constitution-modal" aria-labelledby="constitution-title" aria-describedby="constitution-help">
-  <h2 id="constitution-title">国标体质评估</h2>
+  <div class="constitution-dialog-head">
+    <h2 id="constitution-title">国标体质评估</h2>
+    <button class="btn btn-ghost btn-sm" id="constitution-dismiss" type="button"
+            aria-label="关闭体质评估并保留草稿">关闭</button>
+  </div>
   <p id="constitution-help" class="muted" style="font-size:13px; line-height:1.75;">
     GB/T 46939—2025 · 独立评估，不混入六经、四证或现有17项问诊。请先选择男性或女性，再逐项回答近一年的体验和感觉；无法回答的题请明确标记，系统不会替你推测。
   </p>

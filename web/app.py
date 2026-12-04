@@ -422,6 +422,8 @@ def create_app(env_file: str | None = None,
         from src.retrieval import KB_CATEGORY_DEFS, inspect_kb, inspect_kb_categories, \
             kb_legacy_root
         current_categories = inspect_kb_categories(kb_cfg)
+        from diet_view import build_diet_view
+        diet_view = build_diet_view(rec, current_categories, kb_cache_root)
         effective_legacy_root = None if kb_cfg("TCM_KB_STRICT_CATEGORIES") == "1" \
             else kb_legacy_root(kb_cfg)
         state = trends_store.report_state(
@@ -444,13 +446,14 @@ def create_app(env_file: str | None = None,
         if state["stale"]:
             view["diagnosis"] = None
         display_report = None if local_mode or state["stale"] else view["report"]
-        controlled_diet_candidates = []
         if display_report and isinstance(display_report.get("kb_refs"), list):
             all_ready = all(info["status"] == "ready"
                             for info in current_categories.values())
             visible_refs = []
             for ref in display_report["kb_refs"]:
                 if not isinstance(ref, dict):
+                    continue
+                if ref.get("category") == "diet" or ref.get("domain") == "diet":
                     continue
                 category = ref.get("category")
                 if category in current_categories:
@@ -459,17 +462,10 @@ def create_app(env_file: str | None = None,
                 elif category in (None, "", "composite") and all_ready:
                     visible_refs.append(ref)
             display_report["kb_refs"] = visible_refs
-        if display_report and display_report.get("diet_mode") in ("controlled-v1", "controlled-v2") \
-                and display_report.get("diet_status") == "candidate_only" \
-                and current_categories["diet"]["status"] == "ready" \
-                and isinstance(display_report.get("kb_refs"), list):
-            controlled_diet_candidates = [
-                ref for ref in display_report["kb_refs"]
-                if ref.get("domain") == "diet" or ref.get("category") == "diet"]
         return render_template(
             "record.html", page="index", r=view,
             report=display_report,
-            controlled_diet_candidates=controlled_diet_candidates,
+            diet_view=diet_view,
             llm_configured=llm_ready(),
             local_mode=local_mode,
             kb_categories=current_categories, kb_category_defs=KB_CATEGORY_DEFS,

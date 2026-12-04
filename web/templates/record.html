@@ -115,10 +115,25 @@
   .diet-table:not(.avoid-table) th:nth-child(4), .diet-table:not(.avoid-table) td:nth-child(4) { min-width: 7em; }
   .diet-table:not(.avoid-table) th:nth-child(5), .diet-table:not(.avoid-table) td:nth-child(5) { min-width: 10em; }
   .avoid-table th:nth-child(1), .avoid-table td:nth-child(1) { width: 42%; }
-  .diet-method-row td { background: var(--card-sunken); line-height: 1.7; overflow-wrap: anywhere; }
-  .diet-method-row strong { color: var(--cinnabar-deep); }
+  .diet-method-row td, .diet-principle-row td { background: var(--card-sunken); line-height: 1.7; overflow-wrap: anywhere; }
+  .diet-method-row strong, .diet-principle-row strong { color: var(--cinnabar-deep); }
+  .diet-score-summary { margin: 10px 0 14px; padding: 10px 14px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--card-sunken); }
+  .diet-score-summary h4 { margin: 0 0 6px; }
+  .diet-score-summary ul { margin: 0; padding-left: 1.25em; }
+  .diet-score-summary li { margin: 5px 0; line-height: 1.7; overflow-wrap: anywhere; }
+  .diet-principle-card { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--card-sunken); line-height: 1.75; overflow-wrap: anywhere; }
+  .diet-principle-body { margin-top: 6px; }
+  .diet-principle-note { margin-top: 6px; color: var(--ink-2); }
+  .diet-group { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .diet-entry-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .diet-entry-card { min-width: 0; padding: 14px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--card-sunken); }
+  .diet-entry-card dl { display: grid; grid-template-columns: minmax(7em, auto) minmax(0, 1fr); gap: 7px 12px; }
+  .diet-entry-card dd { margin: 0; overflow-wrap: anywhere; }
+  .diet-med-card { border-color: var(--cinnabar); }
   @media (max-width: 640px) {
-    .diet-method-row td { padding: 8px; white-space: normal; }
+    .diet-method-row td, .diet-principle-row td { padding: 8px; white-space: normal; }
+    .diet-entry-grid { grid-template-columns: minmax(0, 1fr); }
+    .diet-entry-card dl { grid-template-columns: minmax(0, 1fr); }
   }
   @media (max-width: 480px) {
     .diet-table { font-size: 13px; }
@@ -501,9 +516,76 @@
 <div class="alert-note">缺少中医体质辨证知识库，国标体质评估不可显示。</div>
 {% endif %}
 
+{% if diet_view.status != "hidden" %}
+<div class="card" id="constitution-diet">
+  <div class="card-head">
+    <h2>饮食建议</h2>
+    <span class="tag">随国标体质评估生成 · 本地确定性组装</span>
+    {% if diet_view.status in ("unassessed", "invalid") %}
+    <span class="spacer"></span>
+    <a class="btn btn-subtle btn-sm" href="/wizard?constitution=open&return_date={{ r.date }}">进入评估</a>
+    {% endif %}
+  </div>
+  {% if diet_view.notice %}<div class="alert-note">{{ diet_view.notice }}</div>{% endif %}
+  {% for group in diet_view.groups %}
+  <section class="diet-group">
+    <h3>{{ group.constitution }} <span class="muted">转化分 {{ group.display_score }}% · {{ group.result }}</span></h3>
+    {% for item in group.principles %}
+    <article class="diet-principle-card">
+      <b>{{ item.name }}</b>
+      <div class="diet-provenance">{{ item.source }}</div>
+      <div class="diet-principle-body"><strong>食养原则：</strong>{{ item.principle }}</div>
+      <div class="diet-principle-note"><strong>项目边界：</strong>{{ item.note }}</div>
+    </article>
+    {% endfor %}
+    {% if group.daily_foods %}
+    <div class="diet-entry-grid">
+      {% for item in group.daily_foods %}
+      <article class="diet-entry-card">
+        <h4>{{ item.name }}</h4>
+        <div class="diet-provenance">{{ item.source }}</div>
+        <dl>
+          <dt>材料与原始分量</dt><dd>{{ item.amount }}</dd>
+          <dt>制作方法</dt><dd>{{ item.method }}</dd>
+          <dt>用法</dt><dd>{{ item.usage }}</dd>
+          <dt>性味</dt><dd>{{ item.nature }}</dd>
+          <dt>来源所述功效</dt><dd>{{ item.purpose }}</dd>
+          <dt>项目边界</dt><dd>{{ item.note }}</dd>
+        </dl>
+      </article>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% for item in group.med_foods %}
+    <article class="diet-entry-card diet-med-card">
+      <h4>{{ item.name }}</h4>
+      <div class="alert-note">此为药材，非日常食材；症状变化或加重时停用并咨询医师</div>
+      <dl>
+        <dt>材料与原始分量</dt><dd>{{ item.amount }}</dd>
+        <dt>制作方法</dt><dd>{{ item.method }}</dd>
+        <dt>用法</dt><dd>{{ item.usage }}</dd>
+        <dt>来源</dt><dd>{{ item.source }}</dd>
+        <dt>项目边界</dt><dd>{{ item.note }}</dd>
+      </dl>
+    </article>
+    {% endfor %}
+  </section>
+  {% endfor %}
+  {% if diet_view.candidates %}
+  <details class="controlled-diet-candidates">
+    <summary>候选资料（未自动采用）</summary>
+    <ol class="kb-list">
+      {% for item in diet_view.candidates %}
+      <li class="kb-item"><b>{{ item.full_name }}</b><div class="kb-meta">{{ item.source }}</div><p>{{ item.excerpt }}</p></li>
+      {% endfor %}
+    </ol>
+  </details>
+  {% endif %}
+</div>
+{% endif %}
+
 {% set diet_ready = kb_categories.diet.status == "ready" %}
 {% set formula_ready = kb_categories.formula.status == "ready" %}
-{% set controlled_diet = report and report.diet_mode in ("controlled-v1", "controlled-v2") %}
 
 {% if local_mode %}
 {# 本地规则计算仍可使用，但对应信息只有该类知识库可用时才展示 #}
@@ -589,22 +671,9 @@
   <div class="alert-note">缺少中医体质辨证知识库，体质格局、四证聚类和相关问诊提示不可显示。</div>
   {% endif %}
 
-  {% if diet_ready %}
-  {% if local_overview.diet %}
-  <h3 class="sect-h">饮食建议边界（内置规则，非当前知识库引用）</h3>
-  <div class="fields" style="margin-bottom:14px;">
-    {% for d in local_overview.diet %}
-    <div class="field-row"><span class="k">{{ d.name }} · 宜</span><span class="v">{{ d.宜 }}</span></div>
-    <div class="field-row"><span class="k">{{ d.name }} · 忌</span><span class="v">{{ d.忌 }}</span></div>
-    {% endfor %}
-  </div>
-  {% endif %}
-  {% else %}
-  <div class="alert-note">缺少食疗知识库，饮食宜忌信息不可显示。</div>
-  {% endif %}
 </div>
 {% else %}
-<div class="card">
+<div class="card" id="record-report">
   <div class="card-head">
     <h2>辨证报告·提要</h2>
     <span class="tag">AI 生成 · 非诊断</span>
@@ -643,68 +712,6 @@
   <p class="faint">历史报告已过期，请重新生成。</p>
   {% elif not report %}
   <p class="faint">该记录无辨证报告（由拍照向导流程生成）。</p>
-  {% endif %}
-  {% if report and report.diet_advice and diet_ready
-        and (not controlled_diet or report.diet_status == "generated") %}
-  <hr class="divider">
-  <h3 class="sect-h">饮食建议</h3>
-  {% if controlled_diet and report.diet_status == "generated" %}
-  <div class="alert-note controlled-diet-notice">{{ report.diet_notice }}</div>
-  {% endif %}
-  {% if report.diet_advice.daily_foods %}
-  <div class="table-scroll">
-  <table class="diet-table">
-    <thead><tr><th>食养方案</th><th>性味</th><th>功效</th><th>材料与分量</th><th>备注</th></tr></thead>
-    <tbody>
-      {% for f in report.diet_advice.daily_foods %}
-      <tr><td><b>{{ f.name }}</b>{% if f.constitution and f.source %}<div class="diet-provenance">{{ f.constitution }} · {{ f.source }}</div>{% endif %}</td><td>{{ f.nature }}</td><td>{{ f.purpose }}</td><td>{{ f.amount }}</td><td>{{ f.note }}</td></tr>
-      {% if f.method or f.usage %}
-      <tr class="diet-method-row"><td colspan="5">
-        {% if f.method %}<div><strong>制作方法：</strong>{{ f.method }}</div>{% endif %}
-        {% if f.usage %}<div><strong>用法：</strong>{{ f.usage }}</div>{% endif %}
-      </td></tr>
-      {% endif %}
-      {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% endif %}
-  {% if report.diet_advice.avoid %}
-  <h4 class="sect-h avoid-h">忌口</h4>
-  <div class="table-scroll">
-  <table class="diet-table avoid-table">
-    <thead><tr><th>忌口</th><th>原因</th></tr></thead>
-    <tbody>
-      {% for a in report.diet_advice.avoid %}
-      <tr><td><b>{{ a.item }}</b></td><td>{{ a.reason }}</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% endif %}
-  {% endif %}
-  {% if controlled_diet and report.diet_status == "candidate_only" and diet_ready %}
-  <hr class="divider">
-  <h3 class="sect-h">食疗候选资料</h3>
-  <div class="alert-note controlled-diet-notice">{{ report.diet_notice }}</div>
-  {% if controlled_diet_candidates %}
-  <details class="controlled-diet-candidates">
-    <summary>查看本次候选原文（{{ controlled_diet_candidates | length }} 条）</summary>
-    <p class="faint">以下为生成时已保存的候选原文，仅供人工回查，不是处方、固定套餐或个体化建议。</p>
-    <ol class="kb-list">
-      {% for ref in controlled_diet_candidates %}
-      <li class="kb-item controlled-diet-candidate">
-        <div class="kb-meta"><span class="kb-src">来源：{{ ref.file }}:{{ ref.line }}</span></div>
-        <p class="kb-ex controlled-diet-raw">{{ ref.excerpt }}</p>
-      </li>
-      {% endfor %}
-    </ol>
-  </details>
-  {% endif %}
-  {% endif %}
-  {% if controlled_diet and report.diet_status == "unavailable" %}
-  <hr class="divider">
-  <div class="alert-note controlled-diet-notice">{{ report.diet_notice }}</div>
   {% endif %}
   {% if not constitution_ready %}
   <div class="alert-note">缺少中医体质辨证知识库，辨证提要、全案和该类候选参考不可显示。</div>
@@ -750,71 +757,10 @@
   {% endif %}
   {% endfor %}
 
-  {% if report.diet_advice and diet_ready %}
   <div class="action-zone" id="action-zone">
     <h3 class="zone-h">方药与调护</h3>
     <div id="formula-slot"></div>
-    {% if not controlled_diet or report.diet_status == "generated" %}
-    {% if report.diet_advice.daily_foods %}
-    <div class="care-block">
-      <h4 class="care-h">调理 · 日常膳食方案</h4>
-      <div class="table-scroll">
-      <table class="diet-table">
-        <thead><tr><th>食养方案</th><th>性味</th><th>功效</th><th>材料与分量</th><th>备注</th></tr></thead>
-        <tbody>
-          {% for f in report.diet_advice.daily_foods %}
-          <tr><td><b>{{ f.name }}</b>{% if f.constitution and f.source %}<div class="diet-provenance">{{ f.constitution }} · {{ f.source }}</div>{% endif %}</td><td>{{ f.nature }}</td><td>{{ f.purpose }}</td><td>{{ f.amount }}</td><td>{{ f.note }}</td></tr>
-          {% if f.method or f.usage %}
-          <tr class="diet-method-row"><td colspan="5">
-            {% if f.method %}<div><strong>制作方法：</strong>{{ f.method }}</div>{% endif %}
-            {% if f.usage %}<div><strong>用法：</strong>{{ f.usage }}</div>{% endif %}
-          </td></tr>
-          {% endif %}
-          {% endfor %}
-        </tbody>
-      </table>
-      </div>
-    </div>
-    {% endif %}
-    {% if report.diet_advice.med_foods %}
-    <div class="care-block">
-      <h4 class="care-h med-h">调理 · 药膳方案（含药材）<span class="med-warn">⚠ 药材非日常食材，症状变化或加重时停用并咨询医师</span></h4>
-      <div class="table-scroll">
-      <table class="diet-table med-table">
-        <thead><tr><th>药膳方案</th><th>性味</th><th>功效</th><th>材料与分量</th><th>注意</th></tr></thead>
-        <tbody>
-          {% for f in report.diet_advice.med_foods %}
-          <tr><td><b>{{ f.name }}</b>{% if f.constitution and f.source %}<div class="diet-provenance">{{ f.constitution }} · {{ f.source }}</div>{% endif %}</td><td>{{ f.nature }}</td><td>{{ f.purpose }}</td><td>{{ f.amount }}</td><td>{{ f.note }}</td></tr>
-          {% if f.method or f.usage %}
-          <tr class="diet-method-row"><td colspan="5">
-            {% if f.method %}<div><strong>制作方法：</strong>{{ f.method }}</div>{% endif %}
-            {% if f.usage %}<div><strong>用法：</strong>{{ f.usage }}</div>{% endif %}
-          </td></tr>
-          {% endif %}
-          {% endfor %}
-        </tbody>
-      </table>
-      </div>
-    </div>
-    {% endif %}
-    {% if report.diet_advice.avoid %}
-    <div class="care-block">
-      <h4 class="care-h avoid-h2">调理 · 忌口</h4>
-      <div class="table-scroll">
-      <table class="diet-table avoid-table">
-        <thead><tr><th>忌口</th><th>原因</th></tr></thead>
-        <tbody>
-          {% for a in report.diet_advice.avoid %}
-          <tr><td><b>{{ a.item }}</b></td><td>{{ a.reason }}</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-      </div>
-    </div>
-    {% endif %}
-    {% endif %}
   </div>
-  {% endif %}
 
   {% if report.kb_refs %}
   <details class="kb-refs">
@@ -1039,6 +985,12 @@
   });
 
   /* 辨证报告生成（LLM 配置好后按钮才可用） */
+  var reportAnchor = document.getElementById("record-report");
+  window.addEventListener("load", function () {
+    if (reportAnchor && location.hash === "#record-report") {
+      window.scrollTo(0, reportAnchor.getBoundingClientRect().top + window.scrollY);
+    }
+  });
   var repBtn = document.getElementById("btn-report");
   if (repBtn) {
     repBtn.addEventListener("click", async function () {
@@ -1048,7 +1000,12 @@
       try {
         var resp = await fetch("/record/" + RECORD_DATE + "/report", {method: "POST"});
         var data = await resp.json();
-        if (data.ok) { location.reload(); }
+        if (data.ok) {
+          var reportUrl = "/record/" + RECORD_DATE + "#record-report";
+          history.replaceState(null, "", reportUrl);
+          if ("scrollRestoration" in history) { history.scrollRestoration = "manual"; }
+          location.reload();
+        }
         else { alertBox("报告生成失败：" + (data.error || "未知错误"), true); }
       } catch (e) {
         alertBox("报告生成失败：" + e, true);

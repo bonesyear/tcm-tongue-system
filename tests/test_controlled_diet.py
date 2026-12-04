@@ -101,7 +101,7 @@ def test_valid_selection_copies_exact_fields_and_passes_existing_gates():
     assert result["status"] == "generated"
     assert item == {"name": "气虚质：合成食养", "nature": "合成性味",
                     "purpose": "合成功效", "amount": "主要材料：合成食材 10 克",
-                    "method": "合成制法", "usage": "合成用法",
+                    "method": "合成制法", "usage": "合成用法", "principle": "",
                     "note": "合成边界", "constitution": "气虚质",
                     "source": "diet-lifestyle/example.md:7"}
     assert _diet_output_error({"diet_advice": result["diet_advice"]}, [source]) is None
@@ -169,11 +169,13 @@ def test_principle_does_not_require_method_or_usage():
     text = ref()["excerpt"].replace("条目类型：日常食材", "条目类型：食养原则")
     for field in ("｜制作方法：合成制法", "｜用法：合成用法"):
         text = text.replace(field, "")
+    text = text.replace("｜性味：", "｜原则：合成原则｜性味：")
     source = ref(text)
     result = assembled([candidate_id(source)], [source])
     assert result["status"] == "generated"
     item = result["diet_advice"]["daily_foods"][0]
     assert item["method"] == "" and item["usage"] == ""
+    assert item["principle"] == "合成原则" and item["amount"] == "不适用"
 
 
 def test_empty_invalid_duplicate_forged_or_excess_selection_degrades():
@@ -198,7 +200,9 @@ def test_untyped_wrong_constitution_or_unavailable_never_generates():
 
 
 def test_principle_stays_whole_and_med_kind_has_fixed_warning():
-    principle = ref(ref()["excerpt"].replace("条目类型：日常食材", "条目类型：食养原则"))
+    principle_text = ref()["excerpt"].replace("条目类型：日常食材", "条目类型：食养原则")
+    principle_text = principle_text.replace("｜性味：", "｜原则：合成原则｜性味：")
+    principle = ref(principle_text)
     result = assembled([candidate_id(principle)], [principle])
     assert result["diet_advice"]["daily_foods"][0]["name"] == "气虚质：合成食养"
     med = ref(ref()["excerpt"].replace("条目类型：日常食材", "条目类型：药食同源药材"))
@@ -236,9 +240,8 @@ def _controlled_record(tmp_path):
     return daily, path
 
 
-def test_model_only_selects_id_and_free_text_diet_is_ignored(tmp_path):
+def test_external_report_ignores_model_diet_fields(tmp_path):
     import json
-    import re
     import llm_client
     from report_store import generate_and_store_report
     roots = _controlled_corpus(tmp_path)
@@ -247,12 +250,10 @@ def test_model_only_selects_id_and_free_text_diet_is_ignored(tmp_path):
 
     def fake_chat(prompt, *args, **kwargs):
         prompts.append(prompt)
-        match = re.search(r"候选ID：([0-9a-f]{64})", prompt)
-        assert match, prompt
         return json.dumps({"structured": {
             "three_views": {}, "four_patterns": {}, "six_diseases": "",
             "core_pathomechanism": "", "lifestyle": {},
-            "diet_candidate_ids": [match.group(1)],
+            "diet_candidate_ids": ["0" * 64],
             "diet_advice": {"daily_foods": [{
                 "name": "模型虚构食材", "amount": "999克", "source": "伪造:1",
                 "nature": "伪造", "purpose": "伪造", "note": "伪造"}],
@@ -273,19 +274,16 @@ def test_model_only_selects_id_and_free_text_diet_is_ignored(tmp_path):
     saved = json.loads(path.read_text(encoding="utf-8"))
     report = saved["diagnosis"]["report"]
     assert len(prompts) == 1
-    assert report["diet_mode"] == "controlled-v2"
-    assert report["diet_status"] == "generated"
-    item = report["diet_advice"]["daily_foods"][0]
-    assert item["name"] == "气虚质：气虚质合成食养"
-    assert item["amount"] == "主要材料：气虚质食材10克"
-    assert item["source"].startswith("diet-lifestyle/")
+    assert "候选ID：" not in prompts[0]
+    assert report["diet_external"] is True
+    for key in ("diet_advice", "diet_status", "diet_notice", "diet_mode"):
+        assert key not in report
     assert "模型虚构食材" not in json.dumps(saved, ensure_ascii=False)
-    assert report["diet_advice"]["avoid"] == []
+    assert "模型忌口" not in json.dumps(saved, ensure_ascii=False)
 
 
-def test_invalid_duplicate_selection_degrades_without_second_call(tmp_path):
+def test_duplicate_model_ids_are_ignored_without_second_call(tmp_path):
     import json
-    import re
     import llm_client
     from report_store import generate_and_store_report
     roots = _controlled_corpus(tmp_path)
@@ -294,11 +292,10 @@ def test_invalid_duplicate_selection_degrades_without_second_call(tmp_path):
 
     def fake_chat(prompt, *args, **kwargs):
         prompts.append(prompt)
-        selected = re.search(r"候选ID：([0-9a-f]{64})", prompt).group(1)
         return json.dumps({"structured": {
             "three_views": {}, "four_patterns": {}, "six_diseases": "",
             "core_pathomechanism": "", "lifestyle": {},
-            "diet_candidate_ids": [selected, selected],
+            "diet_candidate_ids": ["0" * 64, "0" * 64],
             "diet_advice": {"daily_foods": [{"name": "模型虚构食材", "amount": "999克"}],
                             "med_foods": [], "avoid": []}},
             "markdown": "# 合成报告"}, ensure_ascii=False)
@@ -315,14 +312,13 @@ def test_invalid_duplicate_selection_degrades_without_second_call(tmp_path):
         llm_client.chat = original
     assert result["ok"], result
     report = json.loads(path.read_text(encoding="utf-8"))["diagnosis"]["report"]
-    assert report["diet_status"] == "candidate_only"
-    assert report["diet_advice"] == {"daily_foods": [], "med_foods": [], "avoid": []}
+    assert report["diet_external"] is True
+    assert "diet_advice" not in report
     assert len(prompts) == 1
 
 
-def test_untyped_candidate_is_candidate_only_not_generated(tmp_path):
+def test_untyped_candidate_is_not_sent_to_report_model(tmp_path):
     import json
-    import re
     import llm_client
     from report_store import generate_and_store_report
     roots = _controlled_corpus(tmp_path, typed=False)
@@ -331,11 +327,10 @@ def test_untyped_candidate_is_candidate_only_not_generated(tmp_path):
 
     def fake_chat(prompt, *args, **kwargs):
         prompts.append(prompt)
-        selected = re.search(r"候选ID：([0-9a-f]{64})", prompt).group(1)
         return json.dumps({"structured": {
             "three_views": {}, "four_patterns": {}, "six_diseases": "",
             "core_pathomechanism": "", "lifestyle": {},
-            "diet_candidate_ids": [selected],
+            "diet_candidate_ids": ["0" * 64],
             "diet_advice": {"daily_foods": [], "med_foods": [], "avoid": []}},
             "markdown": "# 合成报告"}, ensure_ascii=False)
 
@@ -351,12 +346,13 @@ def test_untyped_candidate_is_candidate_only_not_generated(tmp_path):
         llm_client.chat = original
     assert result["ok"], result
     report = json.loads(path.read_text(encoding="utf-8"))["diagnosis"]["report"]
-    assert report["diet_status"] == "candidate_only"
-    assert report["diet_advice"] == {"daily_foods": [], "med_foods": [], "avoid": []}
+    assert report["diet_external"] is True
+    assert "diet_advice" not in report
     assert len(prompts) == 1
+    assert "食疗资料｜" not in prompts[0]
 
 
-def test_missing_diet_library_still_rejects_model_diet_and_ids(tmp_path):
+def test_missing_diet_library_discards_model_diet_and_ids(tmp_path):
     import json
     import shutil
     import llm_client
@@ -388,9 +384,13 @@ def test_missing_diet_library_still_rejects_model_diet_and_ids(tmp_path):
                      "kb_cache_root": str(tmp_path / "cache")})
     finally:
         llm_client.chat = original
-    assert result["ok"] is False
-    assert path.read_bytes() == before
+    assert result["ok"], result
+    report = json.loads(path.read_text(encoding="utf-8"))["diagnosis"]["report"]
+    assert report["diet_external"] is True
+    assert "diet_advice" not in report
+    assert path.read_bytes() != before
     assert len(prompts) == 1
+    assert "本辨证报告不提供食疗候选" in prompts[0]
 
 
 def test_controlled_diet_generator_version():
@@ -578,41 +578,31 @@ def test_failure_quarantine_skips_network_and_empty_output(tmp_path, monkeypatch
     assert not (tmp_path / "records" / "_report_failures").exists()
 
 
-def test_failure_quarantine_captures_deterministic_assembly_defect(tmp_path, monkeypatch):
-    import json
-    import diet_control
-    import llm_client
-    from report_store import generate_and_store_report
+def test_independent_diet_error_does_not_write_or_quarantine(
+        tmp_path, monkeypatch, capsys):
+    import kb_evidence
+    import records_store
+    from diet_view import build_diet_view
+    from src.retrieval import inspect_kb_categories
 
     roots = _controlled_corpus(tmp_path)
     daily, path = _controlled_record(tmp_path)
     before = path.read_bytes()
-    raw_output = json.dumps({"structured": {
-        "three_views": {}, "four_patterns": {}, "six_diseases": "",
-        "core_pathomechanism": "", "lifestyle": {}, "diet_candidate_ids": [],
-        "diet_advice": {"daily_foods": [], "med_foods": [], "avoid": []}},
-        "markdown": "# 合成报告"}, ensure_ascii=False)
-    monkeypatch.setattr(llm_client, "chat", lambda *args, **kwargs: raw_output)
+    rec = records_store.load_record(str(daily), "2026-11-18")
+    config = {"TCM_KB_ALLOW_EXTERNAL_KB": "1", "TCM_KB_STRICT_CATEGORIES": "1",
+              **{f"TCM_KB_{category.upper()}_ROOT": root
+                 for category, root in roots.items()}}
 
-    def broken_assembly(*args, **kwargs):
-        raise RuntimeError("合成组装缺陷")
+    def broken_retrieve(*args, **kwargs):
+        raise RuntimeError("合成检索缺陷")
 
-    monkeypatch.setattr(diet_control, "assemble_controlled_diet", broken_assembly)
-    result = generate_and_store_report(
-        str(daily), str(tmp_path / "records/_backup"), "2026-11-18",
-        lambda: {"model": "synthetic", "base_url": "http://127.0.0.1/unused",
-                 "api_key": "synthetic", "kb_roots": roots,
-                 "kb_cache_root": str(tmp_path / "cache")})
+    monkeypatch.setattr(kb_evidence, "_kb_references_unified", broken_retrieve)
+    result = build_diet_view(rec, inspect_kb_categories(config), str(tmp_path / "cache"))
 
-    assert result["ok"] is False
-    assert "确定性组装失败" in result["error"]
+    assert result["status"] == "error"
     assert path.read_bytes() == before
-    failure_root = tmp_path / "records" / "_report_failures" / "2026-11-18"
-    failures = list(failure_root.glob("*.json"))
-    assert len(failures) == 1
-    saved = json.loads(failures[0].read_text(encoding="utf-8"))
-    assert saved["raw_output"] == raw_output
-    assert saved["error"] == result["error"]
+    assert not (tmp_path / "records" / "_report_failures").exists()
+    assert "食疗视图生成失败" in capsys.readouterr().err
 
 
 def test_failure_quarantine_io_error_preserves_original_report_error(
@@ -643,14 +633,19 @@ def test_failure_quarantine_io_error_preserves_original_report_error(
     assert raw_output not in warning
 
 
-def _render_controlled_diet_page(tmp_path, report, diet_disabled=False):
+def _render_controlled_diet_page(tmp_path, report, diet_disabled=False, assessment=None,
+                                 before=None, configure_kb=None, typed=True):
     import json
     import envfile
     from app import create_app
 
-    roots = _controlled_corpus(tmp_path)
+    roots = _controlled_corpus(tmp_path, typed=typed)
+    if configure_kb:
+        configure_kb(roots)
     daily, path = _controlled_record(tmp_path)
     raw = json.loads(path.read_text(encoding="utf-8"))
+    if assessment is not None:
+        raw["constitution_assessment"] = assessment
     raw["diagnosis"] = {"report": report}
     path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     env = tmp_path / "page.env"
@@ -671,6 +666,8 @@ def _render_controlled_diet_page(tmp_path, report, diet_disabled=False):
     app.config["TESTING"] = True
     client = app.test_client()
     client.post("/welcome", headers={"Origin": "http://localhost"})
+    if before is not None:
+        before.append(path.read_bytes())
     response = client.get("/record/2026-11-18")
     assert response.status_code == 200
     return response.get_data(as_text=True), path
@@ -695,20 +692,21 @@ def _generated_diet_report():
 def test_controlled_diet_status_page_generated(tmp_path):
     html, _ = _render_controlled_diet_page(tmp_path, _generated_diet_report())
 
-    assert "具体食疗条目由系统按所选候选原文组装" in html
+    assert "具体条目由系统按当前候选原文组装" in html
+    assert "具体食疗条目由系统按所选候选原文组装" not in html
     assert 'class="diet-method-row"' not in html
-    assert "<strong>制作方法：</strong>" not in html
-    assert "<strong>用法：</strong>" not in html
-    assert "气虚质：合成食养" in html
-    assert "主要材料：合成食材 10 克" in html
-    assert "diet-lifestyle/example.md:7" in html
-    assert "合成边界" in html
-    assert '<table class="diet-table"' in html
+    assert html.count("<dt>制作方法</dt><dd>合成制法</dd>") == 1
+    assert html.count("<dt>用法</dt><dd>合成用法</dd>") == 1
+    assert "气虚质：气虚质合成食养" in html
+    assert "主要材料：气虚质食材10克" in html
+    assert "diet-lifestyle/constitution-diet.md:2" in html
+    assert "diet-lifestyle/example.md:7" not in html
+    assert '<table class="diet-table"' not in html
     assert '<details class="controlled-diet-candidates"' not in html
     assert "本次未生成具体食疗建议" not in html
 
 
-def test_controlled_v2_page_shows_complete_recipe_in_all_sections(tmp_path):
+def test_controlled_v2_page_does_not_repeat_legacy_recipe_or_med(tmp_path):
     report = _generated_diet_report()
     report["diet_mode"] = "controlled-v2"
     daily = report["diet_advice"]["daily_foods"][0]
@@ -721,17 +719,16 @@ def test_controlled_v2_page_shows_complete_recipe_in_all_sections(tmp_path):
 
     html, _ = _render_controlled_diet_page(tmp_path, report)
 
-    assert html.count('class="diet-method-row"') == 3
-    assert html.count("<strong>制作方法：</strong>合成制法") == 3
-    assert html.count("<strong>用法：</strong>合成用法") == 3
-    assert "主要材料：合成食材 10 克" in html
-    assert "合成功效" in html
-    assert "气虚质 · diet-lifestyle/example.md:7" in html
-    assert "合成边界" in html and "合成药材边界" in html
-    assert "<th>食养方案</th>" in html
-    assert "<th>药膳方案</th>" in html
-    assert "调理 · 日常膳食方案" in html
-    assert "调理 · 药膳方案（含药材）" in html
+    assert html.count('class="diet-entry-card"') == 1
+    assert html.count("<dt>制作方法</dt><dd>合成制法</dd>") == 1
+    assert html.count("<dt>用法</dt><dd>合成用法</dd>") == 1
+    assert "主要材料：气虚质食材10克" in html
+    assert "气虚质：合成药膳" not in html
+    assert "合成药材边界" not in html
+    assert "diet-lifestyle/example.md" not in html
+    assert '<table class="diet-table"' not in html
+    assert "调理 · 日常膳食方案" not in html
+    assert "调理 · 药膳方案（含药材）" not in html
 
 
 @pytest.mark.parametrize("diet_mode", ["controlled-v1", "controlled-v2"])
@@ -742,15 +739,15 @@ def test_controlled_diet_status_page_candidate_only(tmp_path, diet_mode):
     report["diet_notice"] = "本次未生成具体食疗建议；候选资料仅供人工复核。"
     report["diet_advice"] = {"daily_foods": [], "med_foods": [], "avoid": []}
 
-    html, _ = _render_controlled_diet_page(tmp_path, report)
+    html, _ = _render_controlled_diet_page(tmp_path, report, typed=False)
 
-    assert "本次未生成具体食疗建议" in html
-    assert "候选资料仅供人工复核" in html
+    assert "本次未生成具体食疗建议" not in html
+    assert "本次未自动采用候选" in html
+    assert "候选资料（未自动采用）" in html
     assert '<details class="controlled-diet-candidates"' in html
-    assert ref()["excerpt"] in html
-    assert "项目边界：合成边界" in html
-    assert "来源：" in html
-    assert "diet-lifestyle/example.md" in html
+    assert ref()["excerpt"] not in html
+    assert "项目边界：合成特殊人群、过敏及用药提示。" in html
+    assert "diet-lifestyle/constitution-diet.md:2" in html
     assert '<table class="diet-table"' not in html
 
 
@@ -768,18 +765,20 @@ def test_controlled_diet_status_page_unavailable(tmp_path, diet_disabled):
     html, _ = _render_controlled_diet_page(
         tmp_path, report, diet_disabled=diet_disabled)
 
-    assert "食疗资料不可用，本次不显示具体食疗建议或候选" in html
+    assert "食疗资料不可用，本次不显示具体食疗建议或候选" not in html
     assert "模型虚构具体建议" not in html
     assert '<table class="diet-table"' not in html
     assert '<details class="controlled-diet-candidates"' not in html
     assert ref()["excerpt"] not in html
     if diet_disabled:
-        assert "缺少食疗知识库" in html
+        assert "缺少食疗知识库，饮食建议不可显示" in html
+        assert "气虚质：气虚质合成食养" not in html
     else:
-        assert "本次未命中知识库条文" in html
+        assert "具体条目由系统按当前候选原文组装" in html
+        assert "气虚质：气虚质合成食养" in html
 
 
-def test_old_report_diet_rendering_unchanged(tmp_path):
+def test_old_report_diet_json_preserved_while_page_uses_independent_view(tmp_path):
     import json
 
     report = _generated_diet_report()
@@ -787,17 +786,106 @@ def test_old_report_diet_rendering_unchanged(tmp_path):
         report.pop(key)
     html, path = _render_controlled_diet_page(tmp_path, report)
 
-    assert "气虚质：合成食养" in html
-    assert "主要材料：合成食材 10 克" in html
-    assert "diet-lifestyle/example.md:7" in html
-    assert '<table class="diet-table"' in html
+    assert "气虚质：气虚质合成食养" in html
+    assert "主要材料：气虚质食材10克" in html
+    assert "diet-lifestyle/example.md:7" not in html
+    assert '<table class="diet-table"' not in html
     assert '<details class="controlled-diet-candidates"' not in html
     assert 'class="diet-method-row"' not in html
-    assert "<strong>制作方法：</strong>" not in html
-    assert "<strong>用法：</strong>" not in html
     assert "具体食疗条目由系统按所选候选原文组装" not in html
     assert "本次未生成具体食疗建议" not in html
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["diagnosis"]["report"] == report
     assert "diet_mode" not in saved["diagnosis"]["report"]
     assert "controlled_diet_candidates" not in saved["diagnosis"]["report"]
+
+
+def test_principle_shows_source_text_and_not_applicable_amount():
+    text = ref()["excerpt"].replace("条目类型：日常食材", "条目类型：食养原则")
+    text = text.replace("｜制作方法：合成制法｜用法：合成用法｜", "｜原则：合成原则｜")
+    source = ref(text)
+    result = assembled([candidate_id(source)], [source])
+    item = result["diet_advice"]["daily_foods"][0]
+    assert result["status"] == "generated"
+    assert item["principle"] == "合成原则"
+    assert item["amount"] == "不适用"
+    assert item["method"] == "" and item["usage"] == ""
+
+    changed = copy.deepcopy(result)
+    changed["diet_advice"]["daily_foods"][0]["principle"] = "伪造原则"
+    import records_store
+    from report_store import _constitution_diet_output_error
+    from test_constitution_report import _assessment
+    rec = records_store.DailyRecord({
+        "date": "2026-11-26", "observations": {},
+        "constitution_assessment": _assessment("气虚质")})
+    assert _constitution_diet_output_error(
+        {"diet_mode": "controlled-v2", "diet_advice": changed["diet_advice"]},
+        [source], rec)
+
+
+def test_multiple_constitutions_show_scores_and_selected_schemes(tmp_path):
+    from constitution_store import build_assessment
+    from src.constitution_assessment import RULE_ENTRIES
+
+    answers = {entry.entry_id: "1" for entry in RULE_ENTRIES}
+    answers["GB46939-A1-01"] = "4"
+    answers["GB46939-A1-02"] = "4"
+    answers["GB46939-A2-01"] = "2"
+    answers["GB46939-A2-02"] = "4"
+    assessment = build_assessment(answers, "male", final=True)
+    results = assessment["evaluation"]["results"]
+    assert results["平和质"]["display_score"] == "75.00"
+    assert results["平和质"]["result"] == "基本是"
+    assert results["气虚质"]["display_score"] == "33.33"
+    assert results["气虚质"]["result"] == "倾向是"
+
+    html, _ = _render_controlled_diet_page(
+        tmp_path, _generated_diet_report(), assessment=assessment)
+
+    assert "体质评估与食养方案" not in html
+    assert html.count('class="diet-group"') == 2
+    assert "平和质：平和质合成食养" in html
+    assert "75.00%" in html and "基本是" in html
+    assert "气虚质：气虚质合成食养" in html
+    assert "33.33%" in html and "倾向是" in html
+    assert "气虚质：合成药膳" not in html
+
+
+def _use_independent_principle(roots):
+    from pathlib import Path
+    path = Path(roots["diet"]) / "diet-lifestyle" / "constitution-diet.md"
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("食疗资料｜气虚质："):
+            line = line.replace("条目类型：日常食材", "条目类型：食养原则")
+            line = line.replace("｜制作方法：合成制法｜用法：合成用法｜",
+                                "｜原则：合成原则｜")
+        lines.append(line)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_independent_principle_uses_current_candidate(tmp_path):
+    report = _generated_diet_report()
+    report["diet_mode"] = "controlled-v2"
+    report["kb_refs"] = [ref()]
+
+    html, _ = _render_controlled_diet_page(
+        tmp_path, report, configure_kb=_use_independent_principle)
+
+    assert "<strong>食养原则：</strong>合成原则" in html
+    assert "不适用" not in html
+    assert "diet-lifestyle/example.md" not in html
+
+
+def test_principle_appears_once_without_empty_table_columns(tmp_path):
+    report = _generated_diet_report()
+    report["diet_mode"] = "controlled-v2"
+
+    html, _ = _render_controlled_diet_page(
+        tmp_path, report, configure_kb=_use_independent_principle)
+
+    assert html.count("<strong>食养原则：</strong>合成原则") == 1
+    assert "资料未载明" not in html
+    assert '<table class="diet-table"' not in html
+    assert 'class="diet-entry-card"' not in html
