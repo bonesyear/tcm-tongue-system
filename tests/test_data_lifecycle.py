@@ -77,6 +77,35 @@ def test_upload_strips_metadata_bakes_orientation_and_stages(client, data_root, 
         assert "SyntheticPhone" not in str(image.info)
 
 
+def test_jpeg_png_webp_are_cleaned_without_warnings(client, data_root, monkeypatch):
+    import warnings
+
+    _mock_observe(monkeypatch)
+    for image_format in ("JPEG", "PNG", "WEBP"):
+        output = io.BytesIO()
+        Image.new("RGB", (4, 3), (20, 40, 60)).save(output, format=image_format)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            resp = _upload(client, output.getvalue(), f"photo.{image_format.lower()}")
+        assert resp.status_code == 200, resp.get_json()
+        assert caught == []
+    staging = data_root / "records" / "photos" / _today() / ".staging"
+    files = list(staging.glob("*.jpg"))
+    assert len(files) == 3
+    for path in files:
+        with Image.open(path) as image:
+            assert image.format == "JPEG"
+            assert image.size == (4, 3)
+            assert not image.getexif()
+
+
+def test_corrupt_supported_extension_is_rejected(client, data_root):
+    resp = _upload(client, _jpeg()[:24], "broken.png")
+    assert resp.status_code == 400
+    staging = data_root / "records" / "photos" / _today() / ".staging"
+    assert not list(staging.glob("*"))
+
+
 def test_failed_vision_preserves_committed_photo(client, data_root, monkeypatch):
     photo = data_root / "records" / "photos" / _today() / "舌面.jpg"
     photo.parent.mkdir(parents=True, exist_ok=True)
@@ -176,6 +205,28 @@ def test_merge_does_not_replace_covered_photo(client, data_root, monkeypatch):
     assert resp.status_code == 200, resp.get_json()
     assert photo.read_bytes() == b"original-committed"
     assert list((photo.parent / ".staging").glob("*.jpg"))
+
+
+def test_detail_shows_only_bound_current_day_photo(client, data_root):
+    today = _manual_record(client, "红")
+    raw = _raw(data_root, today)
+    raw["photos"] = {"舌面": "舌面.jpg"}
+    target = data_root / "records" / "daily" / f"{today}_analysis.json"
+    target.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    day_dir = data_root / "records" / "photos" / today
+    (day_dir / ".staging").mkdir(parents=True)
+    for relative in ("舌面.jpg", "舌底.jpg", ".staging/暂存.jpg"):
+        (day_dir / relative).write_bytes(_jpeg())
+    other_day = data_root / "records" / "photos" / "2099-01-01"
+    other_day.mkdir(parents=True)
+    (other_day / "其他日期.jpg").write_bytes(_jpeg())
+
+    html = client.get(f"/record/{today}").get_data(as_text=True)
+    assert f"/photos/{today}/舌面.jpg" in html
+    assert f"/photos/{today}/舌底.jpg" not in html
+    assert "/photos-staging/" not in html
+    assert "2099-01-01" not in html
+    assert client.get(f"/photos/{today}/舌底.jpg").status_code == 404
 
 
 def test_restore_uses_current_pristine_preserves_report_and_undoes(client, data_root, monkeypatch):

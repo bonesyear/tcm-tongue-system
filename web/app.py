@@ -35,6 +35,7 @@ from flask import Flask, abort, g, jsonify, redirect, render_template, request, 
     send_file, send_from_directory, url_for
 
 import envfile
+from admin_sessions import AdminSessionStore, SESSION_TTL_SECONDS
 import constitution_store
 import kb_routes
 import llm_client
@@ -69,7 +70,8 @@ _TINY_PNG_B64 = _tiny_png_b64()
 
 
 def create_app(env_file: str | None = None,
-               data_root: str | None = None) -> Flask:
+               data_root: str | None = None,
+               admin_session_clock=None) -> Flask:
     app = Flask(__name__)
     from photo_store import MAX_PHOTO_BYTES
     app.config["MAX_CONTENT_LENGTH"] = MAX_PHOTO_BYTES + 1024 * 1024
@@ -167,11 +169,10 @@ def create_app(env_file: str | None = None,
         return (mapped or address).is_loopback
 
     def has_session():
-        return request.cookies.get("boot_ack") == boot_token \
-            or request.cookies.get("admin_session") in admin_sessions
+        return request.cookies.get("boot_ack") == boot_token or has_admin_session()
 
     def has_admin_session():
-        return request.cookies.get("admin_session") in admin_sessions
+        return admin_sessions.is_valid(request.cookies.get("admin_session"))
 
     def provided_token():
         payload = request.get_json(silent=True)
@@ -193,14 +194,15 @@ def create_app(env_file: str | None = None,
     def admin_token() -> str:
         return cfg("WEB_ADMIN_TOKEN")
 
-    def admin_allowed() -> bool:
-        """本机直接放行；非回环需有效会话或管理口令。"""
-        if is_local() or has_admin_session():
-            return True
+    def has_valid_admin_token():
         token = admin_token()
         provided = provided_token()
         return bool(token and isinstance(provided, str)
                     and hmac.compare_digest(provided, token))
+
+    def admin_allowed() -> bool:
+        """本机直接放行；非回环需有效会话或管理口令。"""
+        return is_local() or has_admin_session() or has_valid_admin_token()
 
     def vision_configured() -> bool:
         return bool(cfg("VISION_API_KEY"))
@@ -224,7 +226,8 @@ def create_app(env_file: str | None = None,
 
     # 每次进程启动生成新口令 → 重启后声明页必重新确认
     boot_token = secrets.token_hex(8)
-    admin_sessions = set()
+    admin_sessions = AdminSessionStore(clock=admin_session_clock)
+    app.extensions["admin_session_store"] = admin_sessions
     # 本进程配置写入串行化；跨线程/进程文件锁由 envfile/io_utils 提供。
     env_lock = threading.Lock()
 
@@ -286,9 +289,10 @@ def create_app(env_file: str | None = None,
     @app.before_request
     def require_boot_ack():
         # guide 是只读公开文档且被 welcome 页引用，必须在门禁之外；
-        # settings_login 保留口令登录入口，其余设置页及配置操作都先确认 welcome。
+        # login/logout 保留专用会话入口，其余设置页及配置操作都先确认 welcome。
         settings_endpoints = {"settings", "settings_save", "settings_toggle",
-                              "settings_kb_import", "settings_kb_mode", "settings_kb_reset"}
+                              "settings_kb_import", "settings_kb_mode", "settings_kb_reset",
+                              "settings_logout"}
         if request.endpoint in ("welcome", "welcome_ack", "license_text", "settings_login",
                                 "guide", "guide_doc", "guide_images", "kb_authoring_download",
                                 "static"):
@@ -311,14 +315,6 @@ def create_app(env_file: str | None = None,
         # same-origin 保留同源表单校验信息，同时禁止跨站请求携带 Referer。
         resp.headers["Referrer-Policy"] = "same-origin"
         resp.headers["Vary"] = "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site"
-        if not is_local() and not has_admin_session() \
-                and not g.get("config_error", False) and admin_token():
-            provided = provided_token()
-            if isinstance(provided, str) and hmac.compare_digest(provided, admin_token()):
-                session = secrets.token_urlsafe(24)
-                admin_sessions.add(session)
-                resp.set_cookie("admin_session", session, httponly=True,
-                                samesite="Strict", secure=request.is_secure)
         return resp
 
     @app.context_processor
@@ -1235,7 +1231,7 @@ def create_app(env_file: str | None = None,
             llm_disabled=llm_disabled(), vision_disabled=vision_disabled(),
             lan_ip=_lan_ip() if host_is_lan else "",
             bound_host=bound_host, bound_port=app.config.get("BOUND_PORT", 8600),
-            host_is_lan=host_is_lan, **extra)
+            host_is_lan=host_is_lan, has_admin_session=has_admin_session(), **extra)
 
     @app.get("/settings")
     def settings():
@@ -1245,13 +1241,29 @@ def create_app(env_file: str | None = None,
             host_changed=request.args.get("host_changed") == "1",
             locked=request.args.get("locked", ""),
             env_error=request.args.get("env_error", ""),
-            kb_reset=request.args.get("kb_reset", ""))
+            kb_reset=request.args.get("kb_reset", ""),
+            logged_out=request.args.get("logged_out") == "1")
+
+    @app.post("/settings/logout")
+    def settings_logout():
+        admin_sessions.revoke(request.cookies.get("admin_session"))
+        resp = redirect("/settings?logged_out=1#access-head")
+        resp.set_cookie("admin_session", "", max_age=0, expires=0, path="/",
+                        httponly=True, samesite="Strict", secure=request.is_secure)
+        return resp
 
     @app.post("/settings/login")
     def settings_login():
-        if not admin_allowed():
+        if is_local():
+            return redirect("/")
+        if not has_valid_admin_token():
             return render_settings(env_error="管理口令不正确"), 403
-        return redirect("/")
+        session = admin_sessions.issue(request.cookies.get("admin_session"))
+        resp = redirect("/")
+        resp.set_cookie("admin_session", session, max_age=SESSION_TTL_SECONDS,
+                        path="/", httponly=True, samesite="Strict",
+                        secure=request.is_secure)
+        return resp
 
     @app.post("/settings")
     def settings_save():

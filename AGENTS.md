@@ -176,6 +176,12 @@
 - Web 所有请求先校验 Host；写请求要求与当前请求同源，或凭有效会话兼容传统浏览器；
   `/welcome` POST 测试需加 `Origin: http://localhost`。局域网口令只走
   `/settings/login` POST，勿放入 URL/JS；非回环无口令配置必须拒绝。
+  管理会话仅在登录成功后签发，自签发起固定 86400 秒过期且访问不续期；`web/admin_sessions.py`
+  以线程锁保护内存签发、过期、轮换、注销与容量淘汰，最多 32 项，先清过期再淘汰最早签发项。
+  非回环重新登录必须验证本次口令，成功后只撤销当前旧令牌；其他携带正确口令的请求不隐式签发。
+  `/settings/logout` 仅注销当前设备，幂等清除同 Path Cookie 并返回成功提示；完成 welcome 后，
+  无会话或过期会话也可进入。Cookie 固定 `Max-Age=86400`、`Path=/`、HttpOnly、SameSite=Strict，
+  HTTPS 加 Secure；welcome 的 `boot_ack` 与管理会话分离，进程重启仍会清空全部会话。
 - 视觉端点 temperature 有服务端下限（如 DashScope 钳到 0.6），传 0 ≠ 确定性输出。
 - 部署使用 `web/server.py` 的 Waitress（8 线程、64 连接、通道超时 300 秒、backlog 32）；
   依赖只在 `web/requirements.txt` 声明，不污染核心库。同日报告经 `trends_store` 非阻塞锁
