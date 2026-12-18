@@ -79,7 +79,7 @@ def build_candidate_inventory(refs):
     return result
 
 
-MED_WARNING = "此为药材，非日常食材，症状变化或加重时停用并咨询医师"
+MED_WARNING = "含药材，请结合体质和用药情况适量食用；如有不适，请停止食用并咨询医师"
 
 
 def _degraded(status):
@@ -103,7 +103,10 @@ def candidate_to_advice(item):
         "amount": ("不适用" if item["kind"] == "食养原则"
                    else item["amount_text"] or "未提供"),
         "note": note, "constitution": item["constitution"],
-        "source": item["source"],
+        "source": item["source"], "full_name": item["full_name"],
+        "short_name": item["short_name"], "kind": item["kind"],
+        "boundary": item["boundary"],
+        "safety_note": MED_WARNING if item["kind"] == "药食同源药材" else "",
     }
     group = "med_foods" if item["kind"] == "药食同源药材" else "daily_foods"
     return group, output

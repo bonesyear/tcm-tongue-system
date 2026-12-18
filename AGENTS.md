@@ -248,6 +248,11 @@
   均为字典且含合法 `report_revision`；空字典、缺类别或类型错误均报“报告知识库指纹无效”。
   旧 `controlled-v1`、`controlled-v2` 和无 `diet_mode` 的报告
   不重写、不迁移，过期判断沿用旧规则；页面不重复渲染其旧食疗区。同源校验函数保留供兼容与独立视图使用。
+  记录页方药块从“方剂建议”起按原顺序搬移现有 DOM 节点，到下一个 `H3`／`H4` 主章节停止；
+  混合 `P`／`UL`／`OL`／`BLOCKQUOTE`／`TABLE`／`HR` 均须保留，剂量与煎服升格逻辑不变，不改 Markdown。
+  饮食卡以 `short_name` 为标题，显示类型徽标与 `result_label`，原始判定留在 `title`；每卡底部默认关闭的
+  `details.diet-source` 展示同源 `full_name` 与路径行号。日常和药膳均显示 `purpose`（缺省为“资料未载明”），
+  项目边界使用 `boundary`，药材警示只显示一次 `safety_note`，不与 `note` 重复渲染。
   报告生成成功后统一用 `history.replaceState()` 写入 `#record-report` 再显式刷新，并将本次历史项的
   `scrollRestoration` 设为 `manual`；加载后按报告卡绝对位置滚动。不得仅赋同路径哈希（不会刷新），其他功能刷新不受影响。
   `web/report_failures.py` 的失败原文只进入 `records/_report_failures/`，私有、有界、原子写入且不得提交；

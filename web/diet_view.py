@@ -7,6 +7,15 @@ from diet_control import assemble_automatic_diet, build_candidate_inventory
 from report_store import _eligible_constitutions
 from src.retrieval import KB_CATEGORY_DEFS
 
+DIET_RESULT_LABELS = {
+    "是": "符合该体质特征", "基本是": "大体符合", "倾向是": "有该体质倾向",
+    "否": "暂不符合", "unknown": "信息不足，暂不判断",
+}
+
+
+def diet_result_label(value):
+    return DIET_RESULT_LABELS.get(value, "判定状态需复核")
+
 
 def _result(status, notice=""):
     return {"status": status, "notice": notice, "groups": [], "candidates": []}
@@ -59,6 +68,8 @@ def build_diet_view(rec, kb_categories, cache_root, retrieve_refs=None):
             "constitution": name,
             "display_score": results[name].get("display_score", "未提供"),
             "result": results[name].get("result", "未提供"),
+            "result_raw": results[name].get("result", ""),
+            "result_label": diet_result_label(results[name].get("result", "")),
             "principles": principles, "daily_foods": recipes,
             "med_foods": [item for item in med if item["constitution"] == name],
         })

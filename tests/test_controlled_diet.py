@@ -103,7 +103,9 @@ def test_valid_selection_copies_exact_fields_and_passes_existing_gates():
                     "purpose": "合成功效", "amount": "主要材料：合成食材 10 克",
                     "method": "合成制法", "usage": "合成用法", "principle": "",
                     "note": "合成边界", "constitution": "气虚质",
-                    "source": "diet-lifestyle/example.md:7"}
+                    "source": "diet-lifestyle/example.md:7",
+                    "full_name": "气虚质：合成食养", "short_name": "合成食养",
+                    "kind": "日常食材", "boundary": "合成边界", "safety_note": ""}
     assert _diet_output_error({"diet_advice": result["diet_advice"]}, [source]) is None
     rec = records_store.DailyRecord({
         "date": "2026-11-26", "observations": {},
@@ -208,7 +210,8 @@ def test_principle_stays_whole_and_med_kind_has_fixed_warning():
     med = ref(ref()["excerpt"].replace("条目类型：日常食材", "条目类型：药食同源药材"))
     result = assembled([candidate_id(med)], [med])
     item = result["diet_advice"]["med_foods"][0]
-    assert "此为药材，非日常食材" in item["note"]
+    assert "含药材，请结合体质和用药情况适量食用" in item["note"]
+    assert "此为药材，非日常食材" not in item["note"]
     assert "合成边界" in item["note"]
     assert result["diet_advice"]["avoid"] == []
 

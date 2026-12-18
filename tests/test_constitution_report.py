@@ -236,18 +236,18 @@ def test_detail_shows_constitution_diet_provenance_and_respects_diet_switch(tmp_
 
     html = client.get("/record/2026-11-18").get_data(as_text=True)
     assert 'id="constitution-assessment"' in html
-    assert ('class="diet-provenance">'
+    assert ('class="diet-provenance">气虚质：气虚质合成食养 · '
             'diet-lifestyle/constitution-diet.md:2</div>') in html
 
     envfile.write_env(str(env), {"TCM_KB_DIET_DISABLED": "1"})
     html = client.get("/record/2026-11-18").get_data(as_text=True)
     assert 'id="constitution-assessment"' in html
     assert "气虚质：气虚质合成食养" not in html
-    assert "diet-provenance" not in html
+    assert 'class="diet-provenance">' not in html
 
     envfile.write_env(str(env), {"TCM_KB_DIET_DISABLED": ""})
     html = client.get("/record/2026-11-18").get_data(as_text=True)
-    assert 'class="diet-provenance">diet-lifestyle/constitution-diet.md:2</div>' in html
+    assert 'class="diet-provenance">气虚质：气虚质合成食养 · diet-lifestyle/constitution-diet.md:2</div>' in html
 
 
 def test_all_nine_constitutions_retrieve_only_their_own_diet_candidate(tmp_path):

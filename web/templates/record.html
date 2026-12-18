@@ -130,6 +130,12 @@
   .diet-entry-card dl { display: grid; grid-template-columns: minmax(7em, auto) minmax(0, 1fr); gap: 7px 12px; }
   .diet-entry-card dd { margin: 0; overflow-wrap: anywhere; }
   .diet-med-card { border-color: var(--cinnabar); }
+  .diet-entry-title { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  .diet-kind { flex: none; font-size: 12px; color: var(--cinnabar-deep); }
+  .diet-med-note { margin-top: 10px; padding: 8px 10px; font-size: 12.5px; line-height: 1.7; color: var(--ink-2); background: var(--card-sunken); border-left: 3px solid var(--cinnabar); }
+  .diet-source { margin-top: 12px; padding-top: 8px; border-top: 1px dashed var(--line); }
+  .diet-source summary { cursor: pointer; color: var(--ink-2); }
+  .diet-source .diet-provenance { margin-top: 7px; overflow-wrap: anywhere; }
   @media (max-width: 640px) {
     .diet-method-row td, .diet-principle-row td { padding: 8px; white-space: normal; }
     .diet-entry-grid { grid-template-columns: minmax(0, 1fr); }
@@ -529,44 +535,59 @@
   {% if diet_view.notice %}<div class="alert-note">{{ diet_view.notice }}</div>{% endif %}
   {% for group in diet_view.groups %}
   <section class="diet-group">
-    <h3>{{ group.constitution }} <span class="muted">转化分 {{ group.display_score }}% · {{ group.result }}</span></h3>
+    <h3>{{ group.constitution }}
+      <span class="muted" title="国标原始判定：{{ group.result_raw }}">
+        转化分 {{ group.display_score }}% · {{ group.result_label }}
+      </span>
+    </h3>
     {% for item in group.principles %}
     <article class="diet-principle-card">
-      <b>{{ item.name }}</b>
-      <div class="diet-provenance">{{ item.source }}</div>
+      <div class="diet-entry-title"><b>{{ item.short_name }}</b><span class="diet-kind">食养原则</span></div>
       <div class="diet-principle-body"><strong>食养原则：</strong>{{ item.principle }}</div>
-      <div class="diet-principle-note"><strong>项目边界：</strong>{{ item.note }}</div>
+      <div class="diet-principle-note"><strong>项目边界：</strong>{{ item.boundary }}</div>
+      <details class="diet-source">
+        <summary>来源</summary>
+        <div class="diet-provenance">{{ item.full_name }} · {{ item.source }}</div>
+      </details>
     </article>
     {% endfor %}
     {% if group.daily_foods %}
     <div class="diet-entry-grid">
       {% for item in group.daily_foods %}
       <article class="diet-entry-card">
-        <h4>{{ item.name }}</h4>
-        <div class="diet-provenance">{{ item.source }}</div>
+        <div class="diet-entry-title"><h4>{{ item.short_name }}</h4><span class="diet-kind">日常膳食</span></div>
         <dl>
           <dt>材料与原始分量</dt><dd>{{ item.amount }}</dd>
           <dt>制作方法</dt><dd>{{ item.method }}</dd>
           <dt>用法</dt><dd>{{ item.usage }}</dd>
           <dt>性味</dt><dd>{{ item.nature }}</dd>
           <dt>来源所述功效</dt><dd>{{ item.purpose }}</dd>
-          <dt>项目边界</dt><dd>{{ item.note }}</dd>
+          <dt>项目边界</dt><dd>{{ item.boundary }}</dd>
         </dl>
+        <details class="diet-source">
+          <summary>来源</summary>
+          <div class="diet-provenance">{{ item.full_name }} · {{ item.source }}</div>
+        </details>
       </article>
       {% endfor %}
     </div>
     {% endif %}
     {% for item in group.med_foods %}
     <article class="diet-entry-card diet-med-card">
-      <h4>{{ item.name }}</h4>
-      <div class="alert-note">此为药材，非日常食材；症状变化或加重时停用并咨询医师</div>
+      <div class="diet-entry-title"><h4>{{ item.short_name }}</h4><span class="diet-kind">药膳 · 含药材</span></div>
+      <div class="diet-med-note">{{ item.safety_note }}</div>
       <dl>
         <dt>材料与原始分量</dt><dd>{{ item.amount }}</dd>
         <dt>制作方法</dt><dd>{{ item.method }}</dd>
         <dt>用法</dt><dd>{{ item.usage }}</dd>
-        <dt>来源</dt><dd>{{ item.source }}</dd>
-        <dt>项目边界</dt><dd>{{ item.note }}</dd>
+        <dt>性味</dt><dd>{{ item.nature }}</dd>
+        <dt>来源所述功效</dt><dd>{{ item.purpose }}</dd>
+        <dt>项目边界</dt><dd>{{ item.boundary }}</dd>
       </dl>
+      <details class="diet-source">
+        <summary>来源</summary>
+        <div class="diet-provenance">{{ item.full_name }} · {{ item.source }}</div>
+      </details>
     </article>
     {% endfor %}
   </section>
@@ -1033,9 +1054,12 @@
     wrap.className = "md-key";
     p.parentNode.insertBefore(wrap, p);
     wrap.appendChild(p);
-    /* 引语后的并列列表（主方/合方/剂量建议等）一并收入块内 */
-    while (wrap.nextElementSibling && wrap.nextElementSibling.tagName === "UL") {
-      wrap.appendChild(wrap.nextElementSibling);
+    /* 按原顺序搬至下一个主章节标题，保留混合正文、列表、表格和分隔线 */
+    var current = wrap.nextElementSibling;
+    while (current && current.tagName !== "H3" && current.tagName !== "H4") {
+      var next = current.nextElementSibling;
+      wrap.appendChild(current);
+      current = next;
     }
     slot.appendChild(wrap);
   });
