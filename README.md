@@ -27,18 +27,17 @@
 
 ## 架构
 
-```
-你的 Agent（Hermes / Codex / 自定义）
-  │
-  ├─ 拍照片 → Vision API → 结构化望诊数据
-  ├─ 数据交给 src/record.py → 解析归一
-  ├─ 调 scoring.py / confidence.py → 评分 + 安全边界
-  ├─ 取 templates/adaptive_analysis_prompt.md → 送入 LLM 做辨证
-  └─ 可选：调 retrieval/ → 查经典依据
-        │
-        ▼
-    输出：舌诊报告 / 方剂建议 / 周报趋势
-```
+下图对应完整 Web 工作流。核心规则位于 `src/` 且仅使用 Python 标准库；视觉模型与辨证模型均由使用者自行配置、可独立关闭，知识库和健康记录保存在本机。
+
+[![六维望诊系统架构图](docs/assets/tcm-system-architecture.png)](docs/assets/tcm-system-architecture.html)
+
+[交互版 HTML](docs/assets/tcm-system-architecture.html) · [SVG 矢量图](docs/assets/tcm-system-architecture.svg)
+
+> 交互版支持缩放、节点聚焦、关系追踪和源码证据查看。GitHub 不直接执行仓库内 HTML，请下载后用本机浏览器打开。
+
+- **望诊与辨证主链路**：浏览器 → Flask／Waitress → 核心规则引擎 → 统一知识检索 → 辨证报告引擎。
+- **独立体质与饮食链路**：国标体质评估直接驱动饮食建议，不依赖辨证 LLM 生成报告。
+- **安全与数据边界**：模型只承担识图或辨证文本生成；评分、候选过滤、医学安全校验、条件写入与备份仍由本地程序执行。
 
 ---
 
