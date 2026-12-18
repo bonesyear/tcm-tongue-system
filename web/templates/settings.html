@@ -164,6 +164,11 @@
   <strong>欢迎使用。</strong>检测到尚未配置视觉模型 —— 完成下方「视觉模型」设置后即可开始第一次拍照记录。
 </div>
 {% endif %}
+{% if logged_out %}
+<div class="alert-note" style="border-color: var(--sev-0); background: var(--sev-0-bg);">
+  <strong>已退出当前设备管理会话</strong>
+</div>
+{% endif %}
 {% if saved %}
 <div class="alert-note" style="border-color: var(--sev-0); background: var(--sev-0-bg);">
   <strong>已保存。</strong>配置已写入 .env。{% if host_changed %}监听地址的变更在下次启动服务后生效。{% endif %}
@@ -191,6 +196,15 @@
     <input class="input" id="admin-login-token" type="password" name="admin_token"
            autocomplete="current-password" required>
     <button class="btn btn-primary" type="submit">验证并进入</button>
+  </form>
+</div>
+{% endif %}
+{% if has_admin_session %}
+<div class="card">
+  <h2 id="admin-session-heading">管理会话</h2>
+  <p class="muted">会话自签发起 24 小时内有效，访问不会续期。</p>
+  <form method="post" action="/settings/logout" aria-labelledby="admin-session-heading">
+    <button class="btn btn-ghost" type="submit">退出当前设备管理会话</button>
   </form>
 </div>
 {% endif %}
