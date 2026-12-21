@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import os
+import sys
 from typing import Literal, Mapping
 
 import io_utils
@@ -40,6 +42,137 @@ class SubmissionRejected:
 
 
 SubmissionResult = SubmissionCommitted | DangerAckRequired | SubmissionRejected
+
+
+def _read_bytes(path):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+
+
+class _SubmissionTransaction:
+    def __init__(self, target, draft_file, photos_dir, backup_dir, record_version,
+                 draft_version, date):
+        self.target = target
+        self.date = date
+        self.draft_file = draft_file
+        self.photos_dir = photos_dir
+        self.backup_dir = backup_dir
+        self.record_version = record_version
+        self.draft_version = draft_version
+        self.record_bytes = _read_bytes(target)
+        self.draft_bytes = _read_bytes(draft_file)
+        self.index_bytes = _read_bytes(os.path.join(backup_dir, ".index.json"))
+        self.record_attempted = False
+        self.draft_delete_attempted = False
+        self.written_record_version = None
+        self.photos = {"moves": []}
+        self.snapshots = []
+        self.pristine_pending = False
+        self.backup_pending = False
+
+    def register_snapshot(self, snapshot):
+        self.snapshots.append(dict(snapshot))
+
+    def _restore_record(self):
+        if not self.record_attempted:
+            return
+        current = io_utils.file_version(self.target)
+        if self.written_record_version is None:
+            if current != self.record_version:
+                raise RuntimeError("无法确认本轮记录写入版本，保留当前记录")
+            return
+        if self.record_bytes is None:
+            if current == self.written_record_version:
+                io_utils.remove_file(self.target, self.written_record_version)
+            elif current is not None:
+                raise io_utils.WriteConflictError(self.target)
+        elif current != self.record_version:
+            io_utils.atomic_write_bytes(
+                self.target, self.record_bytes, self.written_record_version)
+
+    def _restore_draft(self):
+        if not self.draft_delete_attempted or self.draft_bytes is None:
+            return
+        current = io_utils.file_version(self.draft_file)
+        if current == self.draft_version:
+            return
+        if current is not None:
+            raise io_utils.WriteConflictError(self.draft_file)
+        io_utils.atomic_write_bytes(self.draft_file, self.draft_bytes, None)
+
+    def _referenced_snapshots(self):
+        try:
+            with open(self.target, encoding="utf-8") as handle:
+                raw = json.load(handle)
+        except FileNotFoundError:
+            return set()
+        if not isinstance(raw, dict):
+            raise ValueError("无法确认当前记录的快照引用")
+        referenced = set()
+        for key in ("pristine_snapshot", "restore_state"):
+            value = raw.get(key, {})
+            if isinstance(value, dict):
+                referenced.update(value[field] for field in ("id", "safety_id")
+                                  if isinstance(value.get(field), str))
+        return referenced
+
+    def _discard_snapshots(self):
+        if not self.snapshots:
+            return
+        index_path = os.path.join(self.backup_dir, ".index.json")
+        with io_utils.write_lock(self.backup_dir):
+            index, version = io_utils.read_versioned_json(index_path)
+            if not isinstance(index, list):
+                raise ValueError("备份索引不是列表，未清理本事务快照")
+            referenced = self._referenced_snapshots()
+            for snapshot in self.snapshots:
+                snapshot_id = snapshot.get("id", "")
+                if not isinstance(snapshot_id, str) \
+                        or os.path.basename(snapshot_id) != snapshot_id or not snapshot_id:
+                    raise ValueError("本事务快照 ID 无效，未清理")
+                if snapshot_id in referenced:
+                    print(f"[wizard-submit][warn] 快照仍被当前记录引用，保留: {snapshot_id}",
+                          file=sys.stderr)
+                    continue
+                path = os.path.join(self.backup_dir, snapshot_id)
+                if os.path.exists(path):
+                    os.unlink(path)
+                index = [item for item in index
+                         if not isinstance(item, dict) or item.get("id") != snapshot_id]
+            if self.index_bytes is None and not index:
+                io_utils.remove_file(index_path, version)
+            elif self.index_bytes is not None and index == json.loads(self.index_bytes):
+                io_utils.atomic_write_bytes(index_path, self.index_bytes, version)
+            else:
+                io_utils.atomic_write_json(index_path, index, version)
+
+    def rollback(self):
+        failures = []
+        try:
+            with io_utils.write_lock(os.path.dirname(self.target)):
+                try:
+                    self._restore_record()
+                except Exception as error:
+                    failures.append(("记录", error))
+                try:
+                    self._restore_draft()
+                except Exception as error:
+                    failures.append(("草稿", error))
+        except Exception as error:
+            failures.append(("记录/草稿写锁", error))
+        try:
+            with io_utils.write_lock(os.path.join(self.photos_dir, self.date)):
+                photo_store.rollback_photos(self.photos)
+        except Exception as error:
+            failures.append(("照片", error))
+        try:
+            self._discard_snapshots()
+        except Exception as error:
+            failures.append(("快照/备份索引", error))
+        return failures
 
 
 def submit_wizard(
@@ -132,29 +265,50 @@ def submit_wizard(
     allowed_parts = [part["part"] for part in wizard_store.PARTS
                      if draft["parts"].get(part["part"], {}).get("status") == "observed"
                      and not covered.get(from_chinese(part["dim"]), False)]
-    raw["pristine_snapshot"] = lifecycle_store.create_pristine_snapshot(raw, backup_dir)
-    raw.pop("restore_state", None)
     os.makedirs(daily_dir, exist_ok=True)
     target = records_store.select_daily_file(daily_dir, date) or \
         os.path.join(daily_dir, f"{date}_analysis.json")
     draft_file = wizard_store.draft_path(daily_dir, date)
-    transaction = {"moves": []}
+    transaction = _SubmissionTransaction(
+        target, draft_file, photos_dir, backup_dir, record_version, draft_version, date)
     try:
-        transaction = photo_store.commit_photos(
+        transaction.pristine_pending = True
+        pristine = lifecycle_store.create_pristine_snapshot(raw, backup_dir)
+        raw["pristine_snapshot"] = pristine
+        transaction.register_snapshot(pristine)
+        transaction.pristine_pending = False
+        raw.pop("restore_state", None)
+        transaction.photos = photo_store.commit_photos(
             draft, photos_dir, date, allowed_parts, backup_dir)
         if os.path.exists(target):
-            records_store.backup_file(target, backup_dir, purpose="wizard")
+            transaction.backup_pending = True
+            backup = records_store.backup_file(target, backup_dir, purpose="wizard")
+            transaction.register_snapshot({"id": os.path.basename(backup), "purpose": "wizard"})
+            transaction.backup_pending = False
         with io_utils.write_lock(daily_dir):
             if io_utils.file_version(draft_file) != draft_version:
                 raise io_utils.WriteConflictError(draft_file)
             if io_utils.file_version(target) != record_version:
                 raise io_utils.WriteConflictError(target)
+            transaction.record_attempted = True
             io_utils.atomic_write_json(target, raw, record_version)
+            transaction.written_record_version = io_utils.file_version(target)
+            if transaction.written_record_version is None:
+                raise OSError("记录写入后无法确认版本")
+            transaction.draft_delete_attempted = True
             wizard_store.discard_draft(daily_dir, date, draft_version)
-    except ValueError as error:
-        return SubmissionRejected(error=str(error))
-    except Exception:
-        photo_store.rollback_photos(transaction)
+    except Exception as error:
+        for pending, label in ((transaction.pristine_pending, "pristine"),
+                               (transaction.backup_pending, "wizard")):
+            if pending:
+                print(f"[wizard-submit][warn] {label} 快照未返回登记信息；"
+                      "如有残留将保留，需人工核对", file=sys.stderr)
+        failures = transaction.rollback()
+        if failures:
+            details = "；".join(f"{stage}: {failure}" for stage, failure in failures)
+            raise RuntimeError(f"向导提交失败，补偿未完成：{details}") from error
+        if isinstance(error, ValueError):
+            return SubmissionRejected(error=str(error))
         raise
     return SubmissionCommitted(
         date=date, warnings=warnings, danger_acknowledged=acknowledge or None,

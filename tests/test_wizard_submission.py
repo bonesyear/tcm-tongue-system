@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import subprocess
 import sys
 
 import pytest
@@ -315,3 +316,318 @@ def test_real_route_preserves_success_and_pending_json(tmp_path, monkeypatch):
     assert response.status_code == 400
     assert response.get_json()["ok"] is False
     assert "未处理" in response.get_json()["error"]
+
+
+def test_normal_commit_has_no_new_diagnostic_output(tmp_path, capsys):
+    _save(tmp_path, _draft())
+    result = submit_wizard(data_root=tmp_path, date=DATE)
+    assert isinstance(result, SubmissionCommitted)
+    assert capsys.readouterr().err == ""
+
+
+def _tree_bytes(root):
+    return {str(path.relative_to(root)): path.read_bytes()
+            for path in root.rglob("*")
+            if path.is_file() and path.name != ".write.lock"}
+
+
+@pytest.mark.parametrize("has_existing", [False, True])
+def test_draft_delete_failure_after_record_write_restores_all(
+        tmp_path, monkeypatch, has_existing):
+    if has_existing:
+        _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original-record"})
+    _stage_photo(tmp_path)
+    _, photos, _ = _paths(tmp_path)
+    (photos / DATE / "舌面.jpg").write_bytes(b"original-photo")
+    before = _tree_bytes(tmp_path)
+    original_discard = wizard_store.discard_draft
+
+    def delete_then_fail(daily_dir, date, expected_version):
+        original_discard(daily_dir, date, expected_version)
+        raise OSError("synthetic-draft-delete-failure")
+
+    monkeypatch.setattr(wizard_store, "discard_draft", delete_then_fail)
+    with pytest.raises(OSError, match="synthetic-draft-delete-failure"):
+        submit_wizard(data_root=tmp_path, date=DATE)
+    assert _tree_bytes(tmp_path) == before
+
+
+def test_expected_value_error_after_photo_commit_compensates_before_rejection(
+        tmp_path, monkeypatch):
+    _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original-record"})
+    _stage_photo(tmp_path)
+    _, photos, _ = _paths(tmp_path)
+    (photos / DATE / "舌面.jpg").write_bytes(b"original-photo")
+    before = _tree_bytes(tmp_path)
+    original_backup = records_store.backup_file
+
+    def expected_failure(path, backup_dir, purpose="correction"):
+        if purpose == "wizard":
+            raise ValueError("expected-domain-error")
+        return original_backup(path, backup_dir, purpose)
+
+    monkeypatch.setattr(records_store, "backup_file", expected_failure)
+    result = submit_wizard(data_root=tmp_path, date=DATE)
+    assert isinstance(result, SubmissionRejected)
+    assert result.error == "expected-domain-error"
+    assert _tree_bytes(tmp_path) == before
+
+
+def _two_staged_photos(root):
+    first = _stage_photo(root)
+    draft = wizard_store.load_draft(str(_paths(root)[0]), DATE)
+    second = _stage_photo(root, draft, part="舌底")
+    _, photos, _ = _paths(root)
+    (photos / DATE / "舌面.jpg").write_bytes(b"old-first-photo")
+    (photos / DATE / "舌底.jpg").write_bytes(b"old-second-photo")
+    return first, second
+
+
+def test_pristine_failure_leaves_record_draft_photos_and_index_unchanged(
+        tmp_path, monkeypatch):
+    _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original"})
+    _stage_photo(tmp_path)
+    _, photos, _ = _paths(tmp_path)
+    (photos / DATE / "舌面.jpg").write_bytes(b"original-photo")
+    before = _tree_bytes(tmp_path)
+    import lifecycle_store
+
+    monkeypatch.setattr(lifecycle_store, "create_pristine_snapshot",
+                        lambda *args: (_ for _ in ()).throw(OSError("pristine-failure")))
+    with pytest.raises(OSError, match="pristine-failure"):
+        submit_wizard(data_root=tmp_path, date=DATE)
+    assert _tree_bytes(tmp_path) == before
+
+
+def test_unregistered_pristine_partial_side_effect_is_retained_and_diagnosed(
+        tmp_path, monkeypatch, capsys):
+    import lifecycle_store
+
+    path = _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original"})
+    original_record = path.read_bytes()
+    _stage_photo(tmp_path)
+    daily, _, backup = _paths(tmp_path)
+    original_create = lifecycle_store.create_pristine_snapshot
+    created = []
+
+    def create_then_fail(raw, backup_dir):
+        snapshot = original_create(raw, backup_dir)
+        created.append(snapshot)
+        raise OSError("pristine-after-write-failure")
+
+    monkeypatch.setattr(lifecycle_store, "create_pristine_snapshot", create_then_fail)
+    with pytest.raises(OSError, match="pristine-after-write-failure"):
+        submit_wizard(data_root=tmp_path, date=DATE)
+    assert path.read_bytes() == original_record
+    assert wizard_store.load_draft(str(daily), DATE)["parts"]
+    assert (backup / created[0]["id"]).is_file()
+    assert created[0]["id"] in {item["id"] for item in _read(backup / ".index.json")}
+    assert "未返回登记信息" in capsys.readouterr().err
+
+
+def test_photo_old_backup_failure_restores_everything(tmp_path, monkeypatch):
+    import photo_store
+
+    _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original"})
+    _stage_photo(tmp_path)
+    _, photos, _ = _paths(tmp_path)
+    old_photo = photos / DATE / "舌面.jpg"
+    old_photo.write_bytes(b"original-photo")
+    before = _tree_bytes(tmp_path)
+    original_replace = photo_store.os.replace
+
+    def fail_old_backup(source, destination):
+        if os.path.abspath(source) == os.path.abspath(old_photo):
+            raise OSError("photo-backup-failure")
+        return original_replace(source, destination)
+
+    monkeypatch.setattr(photo_store.os, "replace", fail_old_backup)
+    with pytest.raises(OSError, match="photo-backup-failure"):
+        submit_wizard(data_root=tmp_path, date=DATE)
+    assert _tree_bytes(tmp_path) == before
+
+
+def test_second_photo_promotion_failure_rolls_back_both_photos(tmp_path, monkeypatch):
+    import photo_store
+
+    _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original"})
+    _, second = _two_staged_photos(tmp_path)
+    _, photos, _ = _paths(tmp_path)
+    target = photos / DATE / "舌底.jpg"
+    before = _tree_bytes(tmp_path)
+    original_replace = photo_store.os.replace
+
+    def fail_second_promotion(source, destination):
+        if os.path.abspath(source) == os.path.abspath(second) \
+                and os.path.abspath(destination) == os.path.abspath(target):
+            raise OSError("second-photo-promotion-failure")
+        return original_replace(source, destination)
+
+    monkeypatch.setattr(photo_store.os, "replace", fail_second_promotion)
+    with pytest.raises(OSError, match="second-photo-promotion-failure"):
+        submit_wizard(data_root=tmp_path, date=DATE)
+    assert _tree_bytes(tmp_path) == before
+
+
+def test_old_record_backup_failure_rolls_back_photos_and_registered_snapshots(
+        tmp_path, monkeypatch):
+    _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original"})
+    _stage_photo(tmp_path)
+    _, photos, _ = _paths(tmp_path)
+    (photos / DATE / "舌面.jpg").write_bytes(b"original-photo")
+    before = _tree_bytes(tmp_path)
+    original_backup = records_store.backup_file
+
+    def fail_backup(path, backup_dir, purpose="correction"):
+        if purpose == "wizard":
+            raise OSError("old-record-backup-failure")
+        return original_backup(path, backup_dir, purpose)
+
+    monkeypatch.setattr(records_store, "backup_file", fail_backup)
+    with pytest.raises(OSError, match="old-record-backup-failure"):
+        submit_wizard(data_root=tmp_path, date=DATE)
+    assert _tree_bytes(tmp_path) == before
+
+
+def test_record_replace_failure_restores_photos_and_keeps_draft(tmp_path, monkeypatch):
+    path = _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original"})
+    _stage_photo(tmp_path)
+    _, photos, _ = _paths(tmp_path)
+    (photos / DATE / "舌面.jpg").write_bytes(b"original-photo")
+    before = _tree_bytes(tmp_path)
+    original_write = io_utils.atomic_write_json
+
+    def fail_record_replace(target, raw, expected_version=io_utils.VERSION_NOT_PROVIDED):
+        if os.path.abspath(target) == os.path.abspath(path):
+            raise OSError("record-replace-failure")
+        return original_write(target, raw, expected_version)
+
+    monkeypatch.setattr(io_utils, "atomic_write_json", fail_record_replace)
+    with pytest.raises(OSError, match="record-replace-failure"):
+        submit_wizard(data_root=tmp_path, date=DATE)
+    assert _tree_bytes(tmp_path) == before
+
+
+def test_rollback_failure_is_diagnostic_and_never_reports_success(tmp_path, monkeypatch, capsys):
+    path = _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original"})
+    original_record = path.read_bytes()
+    _stage_photo(tmp_path)
+    _, photos, _ = _paths(tmp_path)
+    old_photo = photos / DATE / "舌面.jpg"
+    old_photo.write_bytes(b"original-photo")
+    daily, _, _ = _paths(tmp_path)
+    draft_file = wizard_store.draft_path(str(daily), DATE)
+    original_draft = io_utils.file_version(draft_file)
+    original_discard = wizard_store.discard_draft
+    original_bytes_write = io_utils.atomic_write_bytes
+
+    def delete_then_fail(daily_dir, date, expected_version):
+        original_discard(daily_dir, date, expected_version)
+        raise OSError("draft-delete-trigger")
+
+    def fail_record_restore(target, data, expected_version=io_utils.VERSION_NOT_PROVIDED):
+        if os.path.abspath(target) == os.path.abspath(path) and data == original_record:
+            raise OSError("record-compensation-failure")
+        return original_bytes_write(target, data, expected_version)
+
+    monkeypatch.setattr(wizard_store, "discard_draft", delete_then_fail)
+    monkeypatch.setattr(io_utils, "atomic_write_bytes", fail_record_restore)
+    with pytest.raises(RuntimeError, match="补偿未完成.*记录") as caught:
+        submit_wizard(data_root=tmp_path, date=DATE)
+    assert isinstance(caught.value.__cause__, OSError)
+    assert "draft-delete-trigger" in str(caught.value.__cause__)
+    assert _read(path).get("marker") is None
+    assert _read(draft_file)["parts"]
+    assert io_utils.file_version(draft_file) == original_draft
+    assert old_photo.read_bytes() == b"original-photo"
+    assert list((photos / DATE / ".staging").glob("*.jpg"))
+    assert "快照仍被当前记录引用" in capsys.readouterr().err
+
+
+def test_compensation_does_not_overwrite_competing_new_draft(tmp_path, monkeypatch):
+    path = _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original"})
+    original_record = path.read_bytes()
+    _stage_photo(tmp_path)
+    _, photos, _ = _paths(tmp_path)
+    old_photo = photos / DATE / "舌面.jpg"
+    old_photo.write_bytes(b"original-photo")
+    daily, _, _ = _paths(tmp_path)
+    original_discard = wizard_store.discard_draft
+
+    def replace_draft_then_fail(daily_dir, date, expected_version):
+        original_discard(daily_dir, date, expected_version)
+        wizard_store.save_draft(daily_dir, {"date": date, "parts": {},
+                                            "external_marker": "other-draft"})
+        raise OSError("draft-delete-after-competing-write")
+
+    monkeypatch.setattr(wizard_store, "discard_draft", replace_draft_then_fail)
+    with pytest.raises(RuntimeError, match="补偿未完成.*草稿"):
+        submit_wizard(data_root=tmp_path, date=DATE)
+    assert path.read_bytes() == original_record
+    assert _read(wizard_store.draft_path(str(daily), DATE))["external_marker"] == "other-draft"
+    assert old_photo.read_bytes() == b"original-photo"
+    assert list((photos / DATE / ".staging").glob("*.jpg"))
+
+
+def test_compensation_preserves_other_process_backup_index_entries(tmp_path, monkeypatch):
+    path = _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original"})
+    original_record = path.read_bytes()
+    _stage_photo(tmp_path)
+    daily, _, backup = _paths(tmp_path)
+    original_discard = wizard_store.discard_draft
+
+    def append_other_snapshot_then_fail(daily_dir, date, expected_version):
+        original_discard(daily_dir, date, expected_version)
+
+        script = '''
+import os
+import sys
+sys.path.insert(0, sys.argv[1])
+import io_utils
+backup = sys.argv[2]
+with io_utils.write_lock(backup):
+    index, version = io_utils.read_versioned_json(os.path.join(backup, ".index.json"))
+    item = {"id": "other-process.bak", "purpose": "wizard", "sequence": 99}
+    io_utils.atomic_write_bytes(os.path.join(backup, item["id"]), b"other-process-snapshot")
+    index.append(item)
+    io_utils.atomic_write_json(os.path.join(backup, ".index.json"), index, version)
+'''
+        subprocess.run([sys.executable, "-c", script,
+                        os.path.dirname(wizard_store.__file__), str(backup)], check=True)
+        raise OSError("draft-delete-with-other-backup")
+
+    monkeypatch.setattr(wizard_store, "discard_draft", append_other_snapshot_then_fail)
+    with pytest.raises(OSError, match="draft-delete-with-other-backup"):
+        submit_wizard(data_root=tmp_path, date=DATE)
+    assert path.read_bytes() == original_record
+    assert (backup / "other-process.bak").read_bytes() == b"other-process-snapshot"
+    assert [item["id"] for item in _read(backup / ".index.json")] == ["other-process.bak"]
+
+
+def test_photo_conflict_retry_does_not_consume_photo_twice(tmp_path, monkeypatch):
+    path = _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original"})
+    staging = _stage_photo(tmp_path)
+    _, photos, backup = _paths(tmp_path)
+    old_photo = photos / DATE / "舌面.jpg"
+    old_photo.write_bytes(b"original-photo")
+    original_validate = records_store.validate_candidate
+
+    def competing_validate(raw, workdir, **kwargs):
+        raw = _read(path)
+        raw["marker"] = "other-record"
+        io_utils.atomic_write_json(str(path), raw)
+        return original_validate(raw, workdir, **kwargs)
+
+    monkeypatch.setattr(records_store, "validate_candidate", competing_validate)
+    with pytest.raises(io_utils.WriteConflictError):
+        submit_wizard(data_root=tmp_path, date=DATE)
+    assert _read(path)["marker"] == "other-record"
+    assert old_photo.read_bytes() == b"original-photo"
+    assert staging.is_file()
+
+    monkeypatch.setattr(records_store, "validate_candidate", original_validate)
+    result = submit_wizard(data_root=tmp_path, date=DATE)
+    assert isinstance(result, SubmissionCommitted)
+    assert not staging.exists()
+    assert old_photo.read_bytes() != b"original-photo"
+    assert len(list((backup / "photos" / DATE).rglob("舌面.jpg"))) == 1

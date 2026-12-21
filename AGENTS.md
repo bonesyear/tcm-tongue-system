@@ -154,6 +154,10 @@
   merge 不允许 dismiss 未触及旧项；裁决历史纳入报告指纹。详见 `docs/MIGRATION_2026-10-28_B15.md`。
 - 恢复只走当前代 pristine 与 restore 安全备份，不按本地时间选最早备份；报告保留。
   上传必须经 `photo_store` 清洗并暂存，提交成功才转正并备份旧图，禁止直接 `file.save` 覆盖。
+  `/wizard/submit` 只经 `web/wizard_submission.py` 的 `submit_wizard()` 进入提交事务，路由仅鉴权、
+  解析与映射；危险第二次确认重新读取和组装，不复用准备对象。提交异常按保存的原始字节与版本
+  补偿记录、草稿、照片及本事务登记且未被引用的快照；预期 `ValueError` 先补偿再转换，竞争版本
+  不得覆盖，补偿失败必须明确诊断。不得宣称跨目录 ACID、断电或进程强杀后的自动恢复。
   普通备份按每日 20 份保留，删除必须管理员 POST `confirm=DELETE`，同时清理关联数据。
   锁按目录生效，不能嵌套不同目录写锁；跨目录提交要可回滚。详见 `docs/MIGRATION_2026-10-28_B16.md`。
 - 知识库检索用户输入必须走 `retrieve()`（内部 re.escape）；`search()` 吃原始正则。
