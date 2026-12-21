@@ -8,7 +8,9 @@
 
 - 按 [Issue #2](https://github.com/bonesyear/tcm-tongue-system/issues/2) 将 `/wizard/submit` 的跨模块编排提取到 `web/wizard_submission.py`，只公开 `submit_wizard()`；路由保留鉴权、参数白名单、固定草稿日期和 JSON／HTTP 映射。危险第二次确认重新读取、组装、刷新和校验，不跨请求复用准备对象；new／merge、A／B／C、照片绑定、pristine、两轮校验和既有响应语义保持不变。
 - 提交副作用前保存记录、草稿与备份索引的原始字节及版本。记录写后删稿失败、照片转正后的预期 `ValueError` 和其他异常统一补偿：按写后版本恢复旧记录或条件删除新记录，按缺失／版本条件恢复草稿，复用照片回滚；只清理本事务登记且未被引用的快照，保留其他进程追加项，未登记残留明确告警。补偿失败抛出带原异常链的诊断错误，不宣称跨目录 ACID 或崩溃自动恢复。
+- 独立复验返修：记录、草稿或照片任一补偿失败时，跳过本事务全部快照与索引清理，pristine 和 wizard 备份文件均保留，wizard 备份可逐字节回读旧记录，诊断明确说明补偿未完成及快照全部保留；正常回滚和正常冲突仍清理不需要的快照。`acknowledge` 使用 `collections.abc.Mapping` 识别并转换为逐项裁决 dict，`MappingProxyType` 的 dismiss 不再误存为 keep，dict、空字符串、keep、fix 与 merge 范围不变。
 - 公开边界与全故障矩阵通过，扩大聚焦 **239 passed**；最终全量 **1413 passed、1 skipped**（111.80s），唯一跳过为既有 Windows 符号链接权限用例，`git diff --check` 通过。隔离真实路由与浏览器完成 new、merge、危险两次确认、照片转正后记录冲突和写后删稿失败；409 保留竞争记录并恢复照片，写后删稿页面明确报错且记录／草稿／照片／暂存／索引恢复，390px 无横向溢出，模型与外部请求均为 0。临时 Cookie、页面、服务和合成运行目录已清理。
+- 独立复验返修后聚焦 **240 passed**，全量 **1414 passed、1 skipped**（117.55s），唯一跳过不变，`git diff --check` 通过。指定复现脚本确认 wizard 备份条目与实际文件各 1 份、pristine 保留、草稿及旧照片恢复，MappingProxyType 的 dismiss 最终保存为 dismiss；未修改复现脚本或降低反例断言。
 
 ### Pillow 与管理会话安全修复（同版本后续安全修复，2026-12-18）
 

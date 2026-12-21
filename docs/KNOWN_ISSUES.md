@@ -975,6 +975,8 @@ approved_by 或 calibration。welcome 页和 `docs/user-guide.md` 已披露非�
 
 **本次验证**：公开边界与故障矩阵覆盖 pristine、照片旧图备份、第二张转正、旧记录备份、草稿／记录冲突、记录替换、写后删稿、预期 `ValueError`、补偿失败、竞争草稿、其他进程索引追加和刷新重试。扩大聚焦 **239 passed**，最终全量 **1413 passed、1 skipped**（111.80s），唯一跳过为既有 Windows 符号链接权限用例，`git diff --check` 通过。真实路由与隔离浏览器完成 new、merge、危险两次确认、照片转正后记录冲突和写后删稿失败；409 保留外部记录并恢复照片，写后删稿页面明确报错且记录／草稿／照片／暂存／索引哈希恢复，390px 无横向溢出，模型和外部请求均为 0。临时 Cookie、页面、服务和合成运行目录均已清理。
 
+**独立复验返修**：Kimi Work 的独立复现发现，记录恢复失败后旧逻辑仍清理了未被当前记录直接引用的 wizard 备份，且 `MappingProxyType` 的 dismiss 被误存为 keep。现记录／草稿／照片任一补偿失败即跳过本事务全部快照和索引清理，pristine 与 wizard 文件及索引均保留，wizard 备份逐字节等于提交前旧记录，诊断明确说明补偿未完成、快照全部保留；正常回滚与正常冲突仍按原逻辑清理。`acknowledge` 改用 `collections.abc.Mapping` 识别并转换为逐项 dict，MappingProxyType dismiss 已实际保存为 dismiss，其他裁决与 merge 范围不变。扩大聚焦 **240 passed**，返修后全量 **1414 passed、1 skipped**（117.55s），唯一跳过不变，`git diff --check` 通过；指定复现脚本确认 wizard 条目和文件保留、MappingProxyType dismiss 保存正确。
+
 **建议**：重点复验写后版本绑定、无原记录时的条件删除、草稿竞争与快照引用保护。该机制不是跨目录 ACID，不承诺断电、进程强杀或崩溃后的自动恢复；若未来需要此类保证，应另行设计最小写前日志，不把当前补偿夸大为完整事务数据库。
 
 ---

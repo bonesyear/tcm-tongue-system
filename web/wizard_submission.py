@@ -1,11 +1,12 @@
 """向导提交的应用事务入口；不依赖 Flask 或远程模型。"""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 import os
 import sys
-from typing import Literal, Mapping
+from typing import Literal
 
 import io_utils
 import lifecycle_store
@@ -72,6 +73,7 @@ class _SubmissionTransaction:
         self.snapshots = []
         self.pristine_pending = False
         self.backup_pending = False
+        self.snapshot_cleanup_attempted = False
 
     def register_snapshot(self, snapshot):
         self.snapshots.append(dict(snapshot))
@@ -168,6 +170,12 @@ class _SubmissionTransaction:
                 photo_store.rollback_photos(self.photos)
         except Exception as error:
             failures.append(("照片", error))
+        if failures:
+            retained = ", ".join(str(item.get("id", "")) for item in self.snapshots)
+            print("[wizard-submit][warn] 补偿未完成，本事务快照全部保留"
+                  + (f": {retained}" if retained else ""), file=sys.stderr)
+            return failures
+        self.snapshot_cleanup_attempted = True
         try:
             self._discard_snapshots()
         except Exception as error:
@@ -244,7 +252,7 @@ def submit_wizard(
     if snapshot["pending"] and not acknowledge:
         return review_result(snapshot)
     if acknowledge:
-        decisions = acknowledge if isinstance(acknowledge, dict) else {
+        decisions = dict(acknowledge) if isinstance(acknowledge, Mapping) else {
             key: "dismiss" if acknowledge == "fix" else "keep"
             for key in snapshot["pending"]}
         try:
@@ -306,6 +314,8 @@ def submit_wizard(
         failures = transaction.rollback()
         if failures:
             details = "；".join(f"{stage}: {failure}" for stage, failure in failures)
+            if transaction.snapshots and not transaction.snapshot_cleanup_attempted:
+                details += "；本事务快照全部保留"
             raise RuntimeError(f"向导提交失败，补偿未完成：{details}") from error
         if isinstance(error, ValueError):
             return SubmissionRejected(error=str(error))

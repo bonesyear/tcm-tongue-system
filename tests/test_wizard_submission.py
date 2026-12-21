@@ -1,8 +1,10 @@
+import datetime
 import io
 import json
 import os
 import subprocess
 import sys
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
@@ -155,7 +157,13 @@ def test_merge_preserves_old_fields_and_covered_dimensions(tmp_path):
     ("fix", "dismiss"),
 ])
 def test_danger_requires_current_acknowledgement_and_recomputes_hash(
-        tmp_path, acknowledge, expected):
+        tmp_path, monkeypatch, acknowledge, expected):
+    class FixedDateTime(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.datetime(2026, 12, 21, 12, 0, 0)
+
+    monkeypatch.setattr("src.derived.datetime", SimpleNamespace(datetime=FixedDateTime))
     _save(tmp_path, _draft(danger_flags={"triggered": ["daiyang"], "not_triggered": []}))
     daily, _, backup = _paths(tmp_path)
     first = submit_wizard(data_root=tmp_path, date=DATE)
@@ -508,6 +516,16 @@ def test_record_replace_failure_restores_photos_and_keeps_draft(tmp_path, monkey
     assert _tree_bytes(tmp_path) == before
 
 
+def _assert_all_transaction_snapshots_retained(root, original_record):
+    _, _, backup = _paths(root)
+    index = _read(backup / ".index.json")
+    assert {item["purpose"] for item in index} == {"pristine", "wizard"}
+    for item in index:
+        assert (backup / item["id"]).is_file(), item["id"]
+    wizard = next(item for item in index if item["purpose"] == "wizard")
+    assert (backup / wizard["id"]).read_bytes() == original_record
+
+
 def test_rollback_failure_is_diagnostic_and_never_reports_success(tmp_path, monkeypatch, capsys):
     path = _record(tmp_path, {"date": DATE, "observations": {}, "marker": "original"})
     original_record = path.read_bytes()
@@ -541,7 +559,10 @@ def test_rollback_failure_is_diagnostic_and_never_reports_success(tmp_path, monk
     assert io_utils.file_version(draft_file) == original_draft
     assert old_photo.read_bytes() == b"original-photo"
     assert list((photos / DATE / ".staging").glob("*.jpg"))
-    assert "快照仍被当前记录引用" in capsys.readouterr().err
+    _assert_all_transaction_snapshots_retained(tmp_path, original_record)
+    diagnostic = str(caught.value) + capsys.readouterr().err
+    assert "补偿未完成" in diagnostic
+    assert "本事务快照全部保留" in diagnostic
 
 
 def test_compensation_does_not_overwrite_competing_new_draft(tmp_path, monkeypatch):
@@ -561,12 +582,14 @@ def test_compensation_does_not_overwrite_competing_new_draft(tmp_path, monkeypat
         raise OSError("draft-delete-after-competing-write")
 
     monkeypatch.setattr(wizard_store, "discard_draft", replace_draft_then_fail)
-    with pytest.raises(RuntimeError, match="补偿未完成.*草稿"):
+    with pytest.raises(RuntimeError, match="补偿未完成.*草稿") as caught:
         submit_wizard(data_root=tmp_path, date=DATE)
     assert path.read_bytes() == original_record
     assert _read(wizard_store.draft_path(str(daily), DATE))["external_marker"] == "other-draft"
     assert old_photo.read_bytes() == b"original-photo"
     assert list((photos / DATE / ".staging").glob("*.jpg"))
+    _assert_all_transaction_snapshots_retained(tmp_path, original_record)
+    assert "本事务快照全部保留" in str(caught.value)
 
 
 def test_compensation_preserves_other_process_backup_index_entries(tmp_path, monkeypatch):
@@ -631,3 +654,19 @@ def test_photo_conflict_retry_does_not_consume_photo_twice(tmp_path, monkeypatch
     assert not staging.exists()
     assert old_photo.read_bytes() != b"original-photo"
     assert len(list((backup / "photos" / DATE).rglob("舌面.jpg"))) == 1
+
+
+def test_mapping_proxy_dismiss_is_saved_as_dismiss(tmp_path):
+    _save(tmp_path, _draft(danger_flags={"triggered": ["daiyang"], "not_triggered": []}))
+    first = submit_wizard(data_root=tmp_path, date=DATE)
+    assert isinstance(first, DangerAckRequired)
+
+    result = submit_wizard(
+        data_root=tmp_path, date=DATE,
+        acknowledge=MappingProxyType({"daiyang": "dismiss"}),
+        danger_token=first.token)
+    assert isinstance(result, SubmissionCommitted)
+    raw = _read(_paths(tmp_path)[0] / f"{DATE}_analysis.json")
+    assert raw["danger_review"][-1]["key"] == "daiyang"
+    assert raw["danger_review"][-1]["decision"] == "dismiss"
+    assert "daiyang" in raw["danger_flags"]["dismissed"]
