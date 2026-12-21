@@ -43,13 +43,16 @@ def build_diet_view(rec, kb_categories, cache_root, retrieve_refs=None):
     active_roots = {category: info.get("root")
                     for category, info in kb_categories.items()
                     if category in KB_CATEGORY_DEFS and info.get("status") == "ready"}
-    anchors = [f"食疗资料｜{name}：" for name in eligible]
     try:
         if retrieve_refs is None:
-            retrieve_refs = kb_evidence._kb_references_unified
-        refs = retrieve_refs(rec, active_roots, anchor_terms=anchors,
-                             cache_root=cache_root, domain="diet",
-                             max_hits=2 * len(eligible))
+            refs = kb_evidence.retrieve_record_evidence(
+                rec, active_roots, purpose="diet", cache_root=cache_root,
+                eligible_constitutions=eligible)
+        else:
+            refs = retrieve_refs(
+                rec, active_roots,
+                anchor_terms=[f"食疗资料｜{name}：" for name in eligible],
+                cache_root=cache_root, domain="diet", max_hits=2 * len(eligible))
         inventory = build_candidate_inventory(refs)
         assembled = assemble_automatic_diet(inventory, set(eligible))
     except Exception as error:

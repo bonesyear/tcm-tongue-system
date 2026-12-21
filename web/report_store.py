@@ -658,10 +658,7 @@ def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
     from src.retrieval import KB_CATEGORY_DEFS, inspect_kb
     if not isinstance(kb_roots, dict):
         kb_roots = {category: kb_root for category in KB_CATEGORY_DEFS}
-    anchors = {
-        "constitution": ["GB/T 46939—2025"],
-        "formula": ["煎服", "温覆", "方证", "方剂"],
-    }
+    anchors = kb_evidence.REPORT_ANCHOR_TERMS
     def inspect_current(category):
         if use_default_kb:
             return inspect_kb()
@@ -682,13 +679,8 @@ def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
             active_roots = {category: kb_roots.get(category)
                             for category in KB_CATEGORY_DEFS
                             if kb_infos[category]["status"] == "ready"}
-            unified_refs = kb_evidence._kb_references_unified(
-                rec, active_roots,
-                anchor_terms=[term for category in active_roots if category in anchors
-                              for term in anchors[category]],
-                cache_root=kb_cache_root)
-            unified_refs = [ref for ref in unified_refs
-                            if ref.get("category") != "diet" and ref.get("domain") != "diet"]
+            unified_refs = kb_evidence.retrieve_record_evidence(
+                rec, active_roots, purpose="report", cache_root=kb_cache_root)
         except Exception as error:
             unified_error = error
             import sys
