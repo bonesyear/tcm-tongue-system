@@ -1,5 +1,9 @@
-"""报告用知识库候选条文检索；不装配周报或写健康记录。"""
+"""记录报告与独立饮食视图的候选证据检索；不写健康记录。"""
 from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+import os
+from typing import Literal, NotRequired, TypedDict
 
 from src.dimensions import DIMENSIONS
 from src.retrieval.kb_status import kb_domain_for_path
@@ -7,6 +11,19 @@ import records_store
 
 MAX_KB_EXCERPT_CHARS = 1200
 MAX_KB_TOTAL_CHARS = 12000
+REPORT_ANCHOR_TERMS = {
+    "constitution": ["GB/T 46939—2025"],
+    "formula": ["煎服", "温覆", "方证", "方剂"],
+}
+
+
+class EvidenceRef(TypedDict):
+    file: str
+    line: int
+    excerpt: str
+    term: str
+    category: Literal["constitution", "diet", "formula", "composite"]
+    domain: NotRequired[str]
 
 
 def _add_domain(ref, category=None):
@@ -108,3 +125,34 @@ def _kb_references_unified(rec, kb_roots: dict, anchor_terms=None,
             ref["category"] = category
             _add_domain(ref, category)
         return refs
+
+
+def retrieve_record_evidence(
+        rec: records_store.DailyRecord,
+        kb_roots: Mapping[str, str | os.PathLike[str] | None], *,
+        purpose: Literal["report", "diet"] = "report",
+        cache_root: str | os.PathLike[str] | None = None,
+        eligible_constitutions: Sequence[str] | None = None) -> list[EvidenceRef]:
+    """为记录报告或独立饮食视图装配检索参数，候选仍是普通字典。"""
+    from src.retrieval import KB_CATEGORY_DEFS
+    if purpose == "diet":
+        if (not isinstance(eligible_constitutions, Sequence)
+                or isinstance(eligible_constitutions, (str, bytes))
+                or not eligible_constitutions
+                or not all(isinstance(name, str) and name
+                           for name in eligible_constitutions)):
+            raise ValueError("purpose=diet 需要非空、有序的 eligible_constitutions 字符串序列")
+        return _kb_references_unified(
+            rec, kb_roots,
+            anchor_terms=[f"食疗资料｜{name}：" for name in eligible_constitutions],
+            cache_root=cache_root, domain="diet",
+            max_hits=2 * len(eligible_constitutions))
+    if purpose != "report":
+        raise ValueError("purpose 必须是 report 或 diet")
+    anchors = [term for category in KB_CATEGORY_DEFS
+               for term in REPORT_ANCHOR_TERMS.get(category, [])
+               if kb_roots.get(category)]
+    refs = _kb_references_unified(rec, kb_roots, anchor_terms=anchors,
+                                  cache_root=cache_root)
+    return [ref for ref in refs
+            if ref.get("category") != "diet" and ref.get("domain") != "diet"]

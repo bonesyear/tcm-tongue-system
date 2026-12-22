@@ -4,6 +4,14 @@
 
 ## v1.21.0（GB/T 46939—2025 独立体质评估与食养衔接，2026-11-18）
 
+### 统一记录证据检索边界（同版本后续重构，2026-12-21）
+
+- 按 [Issue #3](https://github.com/bonesyear/tcm-tongue-system/issues/3) 在 `web/kb_evidence.py` 新增 `retrieve_record_evidence()` 与现有字典结果的 `EvidenceRef` 类型说明，默认报告和独立饮食视图分别使用封闭的 `report`／`diet` 用途。报告锚词映射只有一份；旧 `kb_references`、`retrieve_refs` 注入参数、私有检索函数、缓存、原始正则接口、报告指纹与写入规则均不变。
+- 报告继续把全部 ready 根交给统一检索，先结算全局预算再过滤饮食候选；饮食保持有序体质锚词、`domain="diet"` 与 `2n` 全局上限，不为每种体质机械凑满两条。未新增结果包装、查询对象、最终候选缓存、依赖或报告／视图版本变更。
+- 新增 **30 项**黄金、跨根、预算、兼容与异常回归；相关聚焦 **216 passed**，全量 **1444 passed、1 skipped**（116.98s），唯一跳过为既有 Windows 符号链接权限用例，`git diff --check` 通过。
+- 隔离真实路由对完整综合根与拆分根各执行两次合成报告 POST，响应均为 200，模型完整输入逐字节一致（长度 1159，SHA-256 `a99b82fe107616d2cec611cf53519f828e608d3bef53138ba608f03e7d98cd0a`），保存的 3 条候选、类别状态、报告正文与 `diet_external=True` 一致，模型旧饮食字段未保存。两侧饮食区 HTML 逐字节一致（SHA-256 `4b1ef949d2f0fa56b78b9eb3016431b5cb8e80ca72f8b65f81a67ed7cefdec93`），缺库、无命中、检索错误及旧注入均保留既有降级。
+- 隔离浏览器验证两组体质、来源展开／收起与报告导航；1280px 综合页面为 1265/1280，390px 各饮食场景均为 390/390，无横向溢出或 JavaScript 异常。请求仅到回环地址与内嵌 SVG；首次设置页有既有 `favicon.ico 404` 资源提示。普通 GET 未调用模型，重复 GET 前后记录 SHA-256 不变；4 次报告模型调用全部为 mock，临时 Cookie、页面、服务和合成目录已清理。
+
 ### 向导提交事务深化与补偿修复（同版本后续修复，2026-12-21）
 
 - 按 [Issue #2](https://github.com/bonesyear/tcm-tongue-system/issues/2) 将 `/wizard/submit` 的跨模块编排提取到 `web/wizard_submission.py`，只公开 `submit_wizard()`；路由保留鉴权、参数白名单、固定草稿日期和 JSON／HTTP 映射。危险第二次确认重新读取、组装、刷新和校验，不跨请求复用准备对象；new／merge、A／B／C、照片绑定、pristine、两轮校验和既有响应语义保持不变。
