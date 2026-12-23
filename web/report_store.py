@@ -5,6 +5,8 @@ import functools
 import json
 import os
 import threading
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from src.dimensions import DIMENSIONS
 import kb_evidence
@@ -596,48 +598,75 @@ def _report_lock(daily_dir, date_str):
         return _REPORT_LOCKS.setdefault(key, threading.Lock())
 
 
-def _deduplicate_report(func):
-    @functools.wraps(func)
-    def locked(daily_dir, backup_dir, date_str, llm_cfg, timezone_name=None,
-               kb_references=None):
-        lock = _report_lock(daily_dir, date_str)
-        if not lock.acquire(blocking=False):
-            return {"ok": False, "in_progress": True,
-                    "error": "该日期报告正在生成，请稍后重试"}
-        try:
-            return func(daily_dir, backup_dir, date_str, llm_cfg, timezone_name,
-                        kb_references=kb_references)
-        finally:
-            lock.release()
-    return locked
+@dataclass
+class _RecordSnapshot:
+    filepath: str
+    rec: object
+    previous_raw: dict
+    record_version: str | None
 
 
-@_deduplicate_report
-def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
-                              llm_cfg, timezone_name=None, kb_references=None) -> dict:
-    """调辨证 LLM 生成 Markdown 报告并写回记录 JSON。
-
-    llm_cfg: 返回配置字典的可调用对象；兼容旧 (model, base_url, api_key) 三元组。
-    kb_references: 可注入的候选检索函数，供 trends_store 兼容接口和 mock 使用。
-    返回 {"ok", "error"|...}；写回前比较原记录与候选，备份后原子写入。
-    """
-    import llm_client
-
-    use_unified = kb_references is None
+def _load_record_snapshot(daily_dir, date_str):
     filepath = records_store.select_daily_file(daily_dir, date_str)
     if not filepath:
-        return {"ok": False, "error": f"{date_str} 无记录"}
-    rec, record_version = records_store.load_record_with_version(daily_dir, date_str)
-    if rec is None:
-        return {"ok": False, "error": "记录解析失败"}
+        return None
+    from io_utils import file_version, read_versioned_json
+    try:
+        raw, version = read_versioned_json(filepath)
+        if not isinstance(raw, dict):
+            raise TypeError(f"记录根节点不是对象（{type(raw).__name__}）")
+        if raw.get("date") != date_str:
+            import sys
+            print(f"⚠️ 警告: {filepath} 内部日期 {raw.get('date')!r} "
+                  f"与文件名不一致，按文件名 {date_str} 读取", file=sys.stderr)
+            raw = dict(raw, date=date_str)
+        rec = records_store.DailyRecord(raw)
+        previous_raw = json.loads(json.dumps(raw, ensure_ascii=False))
+        return _RecordSnapshot(filepath, rec, previous_raw, version)
+    except (OSError, ValueError, TypeError) as error:
+        import sys
+        print(f"⚠️ 警告: 记录 {filepath} 解析失败: {error}", file=sys.stderr)
+        return _RecordSnapshot(filepath, None, {}, file_version(filepath))
 
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    template_path = os.path.join(repo_root, "templates",
-                                 "adaptive_analysis_prompt.md")
-    with open(template_path, encoding="utf-8") as f:
-        system_prompt = f.read()
 
-    config = llm_cfg()
+@dataclass
+class _ConfigSnapshot:
+    model: object
+    base_url: object
+    api_key: object
+    raw_max_tokens: object
+    raw_timeout: object
+    kb_roots: dict
+    kb_cache_root: object
+    use_default_kb: bool
+
+
+@dataclass
+class _EvidenceSnapshot:
+    refs: list
+    categories: dict
+    statuses: dict
+    status: str
+    root: str
+    revision: str
+    error: str
+
+
+@dataclass
+class _PreparedModelCall:
+    user_prompt: str
+    system_prompt: str
+    template_version: str
+    model: object
+    base_url: object
+    api_key: object
+    timeout: int
+    max_tokens: int
+
+
+def _materialize_config(llm_cfg):
+    config = llm_cfg() if callable(llm_cfg) else llm_cfg
+    from src.retrieval import KB_CATEGORY_DEFS
     if isinstance(config, dict):
         model, base_url, api_key = (config.get("model"), config.get("base_url"),
                                     config.get("api_key"))
@@ -649,21 +678,25 @@ def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
     else:
         model, base_url, api_key = config
         raw_max_tokens = raw_timeout = None
-        kb_root = None
-        kb_roots = None
-        kb_cache_root = None
-    # 旧三元组及未提供知识库键的调用保留默认行为；显式类别空值不得回退。
+        kb_root = kb_roots = kb_cache_root = None
     use_default_kb = not isinstance(config, dict) or (
         "kb_root" not in config and "kb_roots" not in config)
-    from src.retrieval import KB_CATEGORY_DEFS, inspect_kb
     if not isinstance(kb_roots, dict):
         kb_roots = {category: kb_root for category in KB_CATEGORY_DEFS}
+    return _ConfigSnapshot(model, base_url, api_key, raw_max_tokens, raw_timeout,
+                           kb_roots, kb_cache_root, use_default_kb)
+
+
+def _snapshot_evidence(rec, config, kb_references):
+    from src.retrieval import KB_CATEGORY_DEFS, inspect_kb
+    use_unified = kb_references is None
     anchors = kb_evidence.REPORT_ANCHOR_TERMS
+
     def inspect_current(category):
-        if use_default_kb:
+        if config.use_default_kb:
             return inspect_kb()
-        root = kb_roots.get(category)
-        shared = any(other != category and kb_roots.get(other) == root
+        root = config.kb_roots.get(category)
+        shared = any(other != category and config.kb_roots.get(other) == root
                      for other in KB_CATEGORY_DEFS)
         return inspect_kb(root, category=None if shared else category)
 
@@ -676,11 +709,11 @@ def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
     unified_error = None
     if use_unified:
         try:
-            active_roots = {category: kb_roots.get(category)
+            active_roots = {category: config.kb_roots.get(category)
                             for category in KB_CATEGORY_DEFS
                             if kb_infos[category]["status"] == "ready"}
             unified_refs = kb_evidence.retrieve_record_evidence(
-                rec, active_roots, purpose="report", cache_root=kb_cache_root)
+                rec, active_roots, purpose="report", cache_root=config.kb_cache_root)
         except Exception as error:
             unified_error = error
             import sys
@@ -703,8 +736,9 @@ def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
                 status = "retrieved" if refs else "no_hits"
             else:
                 try:
-                    refs = kb_references(rec, kb_root=kb_roots.get(category),
-                                         anchor_terms=anchors[category], category=category)
+                    refs = kb_references(
+                        rec, kb_root=config.kb_roots.get(category),
+                        anchor_terms=anchors[category], category=category)
                     status = "retrieved" if refs else "no_hits"
                 except Exception as error:
                     status = "error"
@@ -726,8 +760,8 @@ def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
             continue
         latest = inspect_current(category)
         if (latest["root"], latest["revision"]) != (info["root"], info["revision"]):
-            return {"ok": False,
-                    "error": f"{KB_CATEGORY_DEFS[category]['label']}在报告准备期间已变化，请重试"}
+            return None, {"ok": False,
+                          "error": f"{KB_CATEGORY_DEFS[category]['label']}在报告准备期间已变化，请重试"}
     for category in ("constitution", "formula"):
         info = kb_categories[category]
         root = info["root"]
@@ -740,7 +774,7 @@ def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
         try:
             info["report_revision"] = _report_scope_revision(root, category, shared)
         except OSError as error:
-            return {"ok": False, "error": f"报告知识库指纹生成失败（{error}）"}
+            return None, {"ok": False, "error": f"报告知识库指纹生成失败（{error}）"}
     report_kb_statuses = [status for category, status in kb_statuses.items()
                           if category != "diet"]
     if kb_refs:
@@ -753,51 +787,54 @@ def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
         kb_status = "no_hits"
     roots = {info["root"] for info in kb_infos.values()}
     revisions = {info["revision"] for info in kb_infos.values()}
-    kb_info = {"root": roots.pop() if len(roots) == 1 else "",
-               "revision": revisions.pop() if len(revisions) == 1 else "",
-               "error": "；".join(dict.fromkeys(kb_errors))}
-    try:
-        max_tokens = _llm_positive_int("LLM_MAX_TOKENS", raw_max_tokens, 16000)
-        timeout = _llm_positive_int("LLM_TIMEOUT", raw_timeout, 150)
-        raw_out = llm_client.chat(
-            build_report_input(rec, kb_refs, kb_status=kb_statuses), system_prompt,
-            model, base_url, api_key, timeout=timeout, max_tokens=max_tokens)
-    except (RuntimeError, ValueError) as e:
-        return {"ok": False, "error": str(e)}
+    evidence = _EvidenceSnapshot(
+        refs=kb_refs, categories=kb_categories, statuses=kb_statuses, status=kb_status,
+        root=roots.pop() if len(roots) == 1 else "",
+        revision=revisions.pop() if len(revisions) == 1 else "",
+        error="；".join(dict.fromkeys(kb_errors)))
+    return evidence, None
 
-    from src.derived import current_derived_meta
-    derived_meta = current_derived_meta(rec)
-    template_version = _template_version(template_path)
-    data_root = os.path.dirname(os.path.dirname(os.path.abspath(daily_dir)))
 
-    def reject_model_output(error, **extra):
-        try:
-            from report_failures import capture_report_failure
-            capture_report_failure(
-                data_root, date_str, raw_out, error, derived_meta["input_hash"],
-                record_version, derived_meta["generator_version"], template_version,
-                kb_categories)
-        except Exception as quarantine_error:
-            import sys
-            print(f"[report-failure][warn] 隔离失败（{type(quarantine_error).__name__}），"
-                  "保留原报告错误", file=sys.stderr)
-        return {"ok": False, "error": error, **extra}
+def _prepare_model_call(rec, evidence, config):
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    template_path = os.path.join(repo_root, "templates",
+                                 "adaptive_analysis_prompt.md")
+    with open(template_path, encoding="utf-8") as handle:
+        system_prompt = handle.read()
+    return _PreparedModelCall(
+        user_prompt=build_report_input(rec, evidence.refs, kb_status=evidence.statuses),
+        system_prompt=system_prompt,
+        template_version=_template_version(template_path),
+        model=config.model, base_url=config.base_url, api_key=config.api_key,
+        timeout=_llm_positive_int("LLM_TIMEOUT", config.raw_timeout, 150),
+        max_tokens=_llm_positive_int("LLM_MAX_TOKENS", config.raw_max_tokens, 16000))
 
+
+def _call_model(prepared, llm_chat):
+    if llm_chat is None:
+        import llm_client
+        llm_chat = llm_client.chat
+    return llm_chat(prepared.user_prompt, prepared.system_prompt, prepared.model,
+                    prepared.base_url, prepared.api_key, timeout=prepared.timeout,
+                    max_tokens=prepared.max_tokens)
+
+
+def _parse_model_output(rec, evidence, raw_out):
     from vision_client import extract_json
     try:
         payload = extract_json(raw_out)
         structured = payload["structured"]
         md = payload["markdown"]
-    except (ValueError, KeyError, TypeError) as e:
-        return reject_model_output(
-            f"辨证输出不是约定的 JSON 双件结构（{e}）——"
+    except (ValueError, KeyError, TypeError) as error:
+        return None, None, (
+            f"辨证输出不是约定的 JSON 双件结构（{error}）——"
             "请重新生成；若模型持续不遵守契约，检查其 JSON 输出能力")
     if isinstance(structured, dict):
         structured.pop("diet_candidate_ids", None)
         structured.pop("diet_advice", None)
         structured.pop("diet_mode", None)
     if not isinstance(md, str) or not md.strip():
-        return reject_model_output("辨证输出缺 markdown 正文")
+        return None, None, "辨证输出缺 markdown 正文"
     mapping_ok = lambda value: isinstance(value, dict) and all(
         isinstance(key, str) and isinstance(item, str) for key, item in value.items())
     schema_ok = isinstance(structured, dict) and all(
@@ -809,71 +846,139 @@ def generate_and_store_report(daily_dir: str, backup_dir: str, date_str: str,
         schema_ok = (isinstance(structured.get("lifestyle", {}), dict)
                      and mapping_ok(structured.get("lifestyle", {})))
     if not schema_ok:
-        return reject_model_output("辨证输出结构化字段类型不符合契约，请重新生成")
-
+        return None, None, "辨证输出结构化字段类型不符合契约，请重新生成"
     missing = {"unconfigured", "empty", "error"}
-    if kb_statuses["formula"] in missing:
+    if evidence.statuses["formula"] in missing:
         from src.record import has_dosage_content, has_formula_name
         if has_formula_name(md) or has_dosage_content(md):
-            return reject_model_output(
-                "缺少方剂知识库，模型仍输出具体方剂或剂量，报告未保存")
-    if kb_statuses["constitution"] in missing and any(
+            return None, None, "缺少方剂知识库，模型仍输出具体方剂或剂量，报告未保存"
+    if evidence.statuses["constitution"] in missing and any(
             structured.get(key) for key in
             ("three_views", "four_patterns", "six_diseases", "core_pathomechanism")):
-        return reject_model_output(
-            "缺少中医体质辨证知识库，模型仍输出结构化辨证结论，报告未保存")
+        return None, None, "缺少中医体质辨证知识库，模型仍输出结构化辨证结论，报告未保存"
+    return structured, md, None
+
+
+def _reject_model_output(daily_dir, date_str, snapshot, evidence, prepared,
+                         derived_meta, raw_out, error, **extra):
+    if isinstance(raw_out, str) and raw_out.strip():
+        try:
+            from report_failures import capture_report_failure
+            data_root = os.path.dirname(os.path.dirname(os.path.abspath(daily_dir)))
+            capture_report_failure(
+                data_root, date_str, raw_out, error, derived_meta["input_hash"],
+                snapshot.record_version, derived_meta["generator_version"],
+                prepared.template_version, evidence.categories)
+        except Exception as quarantine_error:
+            import sys
+            print(f"[report-failure][warn] 隔离失败（{type(quarantine_error).__name__}），"
+                  "保留原报告错误", file=sys.stderr)
+    return {"ok": False, "error": error, **extra}
+
+
+def _commit_report(daily_dir, backup_dir, date_str, timezone_name, snapshot,
+                   evidence, prepared, derived_meta, structured, md, raw_out):
     import re
-    import sys
+    rec = snapshot.rec
     warn = None
     if records_store.allows_no_abnormal_exit(rec) \
             and re.search(r"(汤|丸|散|饮)\b[^。]{0,20}\d+\s*(?:克|g)(?![a-z])", md):
         warn = ("平人出口违规嫌疑：全 0 且无危险信号的记录，报告含方剂/剂量"
                 "表述，请人工复核")
+        import sys
         print(f"[report][warn] {date_str}: {warn}", file=sys.stderr)
-
-    previous_raw = json.loads(json.dumps(rec.raw, ensure_ascii=False))
     diag = rec.raw.setdefault("diagnosis", {})
     if not isinstance(diag, dict):
-        return reject_model_output("记录的 diagnosis 字段不是对象，写回中止")
-
+        return _reject_model_output(
+            daily_dir, date_str, snapshot, evidence, prepared, derived_meta, raw_out,
+            "记录的 diagnosis 字段不是对象，写回中止")
     pattern = {}
-    for k in ("three_views", "four_patterns", "six_diseases", "core_pathomechanism"):
-        if k in structured:
-            pattern[k] = structured[k]
+    for key in ("three_views", "four_patterns", "six_diseases", "core_pathomechanism"):
+        if key in structured:
+            pattern[key] = structured[key]
     if pattern:
         rec.raw["pattern_differentiation"] = pattern
-
     diag["report"] = {
         "markdown": md,
         "generated_at": time_utils.iso_now(timezone_name),
-        "prompt_template_version": template_version,
+        "prompt_template_version": prepared.template_version,
         "input_hash": derived_meta["input_hash"],
         "ruleset_version": derived_meta["scoring_ruleset_version"],
         "generator_version": derived_meta["generator_version"],
-        "kb_status": kb_status,
-        "kb_root": kb_info["root"],
-        "kb_revision": kb_info["revision"],
-        "kb_categories": kb_categories,
+        "kb_status": evidence.status,
+        "kb_root": evidence.root,
+        "kb_revision": evidence.revision,
+        "kb_categories": evidence.categories,
         "diet_external": True,
     }
-    if kb_info["error"]:
-        diag["report"]["kb_error"] = str(kb_info["error"])[:500]
+    if evidence.error:
+        diag["report"]["kb_error"] = str(evidence.error)[:500]
     assessment_fingerprint = _assessment_fingerprint(rec)
     if assessment_fingerprint is not None:
         diag["report"]["constitution_assessment"] = assessment_fingerprint
     rec.raw["derived_meta"] = derived_meta
     if isinstance(structured.get("lifestyle"), dict):
         diag["report"]["lifestyle"] = structured["lifestyle"]
-    if kb_refs:
-        diag["report"]["kb_refs"] = kb_refs
+    if evidence.refs:
+        diag["report"]["kb_refs"] = evidence.refs
     errors, warnings = records_store.validate_candidate(
-        rec.raw, daily_dir, previous_raw=previous_raw)
+        rec.raw, daily_dir, previous_raw=snapshot.previous_raw)
     if errors:
-        return reject_model_output("；".join(errors), warnings=warnings)
-    records_store.backup_file(filepath, backup_dir, purpose="report")
+        return _reject_model_output(
+            daily_dir, date_str, snapshot, evidence, prepared, derived_meta, raw_out,
+            "；".join(errors), warnings=warnings)
+    records_store.backup_file(snapshot.filepath, backup_dir, purpose="report")
     from io_utils import atomic_write_json
-    atomic_write_json(filepath, rec.raw, record_version)
+    atomic_write_json(snapshot.filepath, rec.raw, snapshot.record_version)
     result = {"ok": True, "date": date_str, "warnings": warnings}
     if warn:
         result["warning"] = warn
     return result
+
+
+def _deduplicate_report(func):
+    @functools.wraps(func)
+    def locked(daily_dir, backup_dir, date_str, llm_cfg, timezone_name=None,
+               kb_references=None, *, llm_chat=None):
+        lock = _report_lock(daily_dir, date_str)
+        if not lock.acquire(blocking=False):
+            return {"ok": False, "in_progress": True,
+                    "error": "该日期报告正在生成，请稍后重试"}
+        try:
+            return func(daily_dir, backup_dir, date_str, llm_cfg, timezone_name,
+                        kb_references=kb_references, llm_chat=llm_chat)
+        finally:
+            lock.release()
+    return locked
+
+
+@_deduplicate_report
+def generate_and_store_report(
+        daily_dir: str | os.PathLike[str], backup_dir: str | os.PathLike[str],
+        date_str: str, llm_cfg, timezone_name=None, kb_references=None, *,
+        llm_chat: Callable[..., str] | None = None) -> dict:
+    """按记录、证据、模型和条件提交阶段生成报告；保持既有 dict 响应。"""
+    snapshot = _load_record_snapshot(daily_dir, date_str)
+    if snapshot is None:
+        return {"ok": False, "error": f"{date_str} 无记录"}
+    if snapshot.rec is None:
+        return {"ok": False, "error": "记录解析失败"}
+    config = _materialize_config(llm_cfg)
+    evidence, error = _snapshot_evidence(snapshot.rec, config, kb_references)
+    if error is not None:
+        return error
+    try:
+        prepared = _prepare_model_call(snapshot.rec, evidence, config)
+        raw_out = _call_model(prepared, llm_chat)
+    except (RuntimeError, ValueError) as error:
+        return {"ok": False, "error": str(error)}
+    from src.derived import current_derived_meta
+    derived_meta = current_derived_meta(snapshot.rec)
+    structured, md, parse_error = _parse_model_output(snapshot.rec, evidence, raw_out)
+    if parse_error is not None:
+        return _reject_model_output(
+            daily_dir, date_str, snapshot, evidence, prepared, derived_meta, raw_out,
+            parse_error)
+    return _commit_report(
+        daily_dir, backup_dir, date_str, timezone_name, snapshot, evidence, prepared,
+        derived_meta, structured, md, raw_out)
