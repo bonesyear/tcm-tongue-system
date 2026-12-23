@@ -87,6 +87,44 @@ def _assert_no_transaction_dirs(root):
     assert not list(root.glob('.kb-preserve-*'))
 
 
+def test_direct_import_acquires_env_lock_and_snapshots_before_activation(
+        tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    import io_utils
+    events = []
+    original_lock = io_utils.write_lock
+
+    @contextmanager
+    def observed_lock(directory):
+        events.append(('lock', os.path.abspath(directory)))
+        with original_lock(directory):
+            yield
+
+    monkeypatch.setattr(kb_import, 'write_lock', observed_lock)
+    real_replace = kb_import.os.replace
+
+    def observed_replace(source, target):
+        events.append(('replace', os.path.basename(source)))
+        return real_replace(source, target)
+
+    monkeypatch.setattr(kb_import.os, 'replace', observed_replace)
+    result, _ = _import(tmp_path, _valid_zip())
+    assert result['ok'] is True
+    assert events[0] == ('lock', str(tmp_path))
+    assert not list(tmp_path.glob('.kb-staging/*'))
+
+
+def test_config_snapshot_failure_precedes_import_directory_changes(tmp_path, monkeypatch):
+    import kb_config_tx
+    monkeypatch.setattr(kb_config_tx, 'read_config_bytes',
+                        lambda path: (_ for _ in ()).throw(OSError('合成配置读取失败')))
+    with pytest.raises(OSError, match='合成配置读取失败'):
+        _import(tmp_path, _valid_zip())
+    assert not (tmp_path / 'private_kb').exists()
+    assert not list(tmp_path.glob('.kb-backup-*'))
+    assert not list(tmp_path.glob('.kb-failed-*'))
+
+
 def test_valid_zip_uses_managed_copy_and_preserves_original(tmp_path):
     original = _original_kb(tmp_path)
     before = _snapshot(original)
