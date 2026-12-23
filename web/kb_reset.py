@@ -23,14 +23,14 @@ def reset_kb(data_root, env_path, category, write_env=None):
     with write_lock(os.path.dirname(os.path.abspath(env_path))):
         tx = _KbTransaction(data_root, os.path.abspath(env_path), category, "reset",
                             os.replace, shutil.rmtree, invalidate_kb_caches)
-        tx.snapshot_config()
         final = tx.final
-        if os.path.lexists(final) and (not os.path.isdir(final) or os.path.islink(final)):
-            raise ValueError("重置目标不是普通的导入副本目录，已停止操作")
+        tx.validate_managed_paths()
+        tx.snapshot_config()
+        tx.prepare_config({env_key: final, disabled_key: "1"})
         tx.backup_final()
         try:
             tx.write_config(write_env, {env_key: final, disabled_key: "1"})
+            tx.finish_success()
         except Exception as error:
             return tx.rollback(error)
-        tx.finish_success()
         return {"ok": True, "root": final, "category": category, "configured": True}

@@ -201,3 +201,28 @@ def test_reset_rejects_symlink_instead_of_deleting_target(tmp_path):
                           write_env=envfile.write_env)
     assert (original / 'original.md').is_file()
     assert (managed / 'diet').is_symlink()
+
+    parent_case = tmp_path / 'parent-case'
+    outside = parent_case / 'outside'
+    outside.mkdir(parents=True)
+    (outside / 'sentinel.md').write_text('外部哨兵', encoding='utf-8')
+    before = _snapshot(outside)
+    (parent_case / 'private_kb').symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match='普通'):
+        kb_import.import_kb(_zip('diet'), str(parent_case), str(parent_case / '.env'),
+                              write_env=envfile.write_env, category='diet')
+    assert _snapshot(outside) == before
+
+    preserve_case = tmp_path / 'preserve-case'
+    managed = preserve_case / 'private_kb'
+    managed.mkdir(parents=True)
+    outside = preserve_case / 'outside'
+    outside.mkdir()
+    (outside / 'sentinel.md').write_text('保留类别外部哨兵', encoding='utf-8')
+    before = _snapshot(outside)
+    (managed / 'diet').symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match='普通|链接'):
+        kb_import.import_kb(_zip('composite'), str(preserve_case),
+                              str(preserve_case / '.env'), write_env=envfile.write_env,
+                              category='composite')
+    assert _snapshot(outside) == before

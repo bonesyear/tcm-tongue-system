@@ -6,8 +6,6 @@ import os
 from pathlib import PurePosixPath
 import shutil
 import stat
-import sys
-import time
 import zipfile
 
 from io_utils import write_lock
@@ -124,6 +122,11 @@ def _preserve_composite_categories(staging, final, preserve):
         if os.path.exists(os.path.join(staging, category)):
             raise ValueError("综合包不能包含系统分类目录，请改用分类导入")
         source = os.path.join(final, category)
+        if os.path.lexists(source) and (not os.path.isdir(source)
+                                       or os.path.islink(source)):
+            raise ValueError("综合保留类别必须是普通非链接目录")
+    for category in KB_CATEGORY_DEFS:
+        source = os.path.join(final, category)
         if os.path.isdir(source):
             shutil.copytree(source, os.path.join(preserve, category))
 
@@ -140,7 +143,7 @@ def import_kb(upload, data_root, env_path, env_locked=False, write_env=None,
               category="composite"):
     """完整校验后替换指定类别的导入副本，不修改其他类别或外部原库。"""
     import envfile
-    from kb_config_tx import _KbTransaction
+    from kb_config_tx import _KbTransaction, _tree_signature
     from src.retrieval.kb_status import kb_disabled_key, kb_env_key
     env_key = kb_env_key(category)
     data = upload.read(MAX_UPLOAD_BYTES + 1)
@@ -152,11 +155,11 @@ def import_kb(upload, data_root, env_path, env_locked=False, write_env=None,
     with write_lock(os.path.dirname(os.path.abspath(env_path))):
         tx = _KbTransaction(data_root, os.path.abspath(env_path), category, "import",
                             os.replace, shutil.rmtree, invalidate_kb_caches)
+        final = tx.final
+        tx.validate_managed_paths()
         if not env_locked:
             tx.snapshot_config()
-        final = tx.final
-        if os.path.lexists(final) and (not os.path.isdir(final) or os.path.islink(final)):
-            raise ValueError("导入副本路径必须是普通目录")
+            tx.prepare_config({env_key: final, kb_disabled_key(category): ""})
         staging_root = os.path.join(data_root, ".kb-staging")
         os.makedirs(staging_root, exist_ok=True)
         staging = os.path.join(staging_root, tx.identity)
@@ -179,40 +182,38 @@ def import_kb(upload, data_root, env_path, env_locked=False, write_env=None,
             os.makedirs(os.path.dirname(final), exist_ok=True)
             if category == "composite":
                 _preserve_composite_categories(staging, final, preserve)
+            from src.retrieval.grep_search import list_kb_files
+            staging_signature = _tree_signature(staging)
+            markdown_count = len(list_kb_files(staging))
+            if category == "composite":
+                from src.retrieval import KB_CATEGORY_DEFS
+                for preserved_category in KB_CATEGORY_DEFS:
+                    preserved = os.path.join(preserve, preserved_category)
+                    if os.path.isdir(preserved):
+                        markdown_count += len(list_kb_files(preserved))
             tx.backup_final()
             try:
-                for attempt in range(4):
-                    try:
-                        tx.replace(staging, final)
-                    except PermissionError as error:
-                        print(f"[kb-import] 目录激活第 {attempt + 1}/4 次失败: {error}",
-                              file=sys.stderr)
-                        if attempt == 3:
-                            raise
-                        time.sleep(0.05 * (2 ** attempt))
-                    else:
-                        break
-                tx.directory_state = "active"
-                tx.cache_dirty = True
+                tx.activate_staging(staging, staging_signature)
                 if category == "composite":
                     _restore_composite_categories(final, preserve)
-            except Exception:
-                tx.restore_directory()
-                raise
-        except Exception:
-            shutil.rmtree(staging, ignore_errors=True)
-            shutil.rmtree(preserve, ignore_errors=True)
-            raise
-        shutil.rmtree(preserve, ignore_errors=True)
-
-        if not env_locked:
-            updates = {env_key: final, kb_disabled_key(category): ""}
-            try:
-                tx.write_config(write_env, updates)
             except Exception as error:
                 return tx.rollback(error)
-        tx.finish_success()
-        from src.retrieval.grep_search import list_kb_files
+        except Exception:
+            if tx.directory_state != "preserve":
+                shutil.rmtree(staging, ignore_errors=True)
+                shutil.rmtree(preserve, ignore_errors=True)
+            raise
+
+        try:
+            if not env_locked:
+                tx.write_config(write_env, {env_key: final, kb_disabled_key(category): ""})
+            tx.finish_success()
+        except Exception as error:
+            result = tx.rollback(error)
+            if tx.directory_state == "rolled_back":
+                shutil.rmtree(staging, ignore_errors=True)
+                shutil.rmtree(preserve, ignore_errors=True)
+            return result
         return {"ok": True, "root": final, "count": count, "category": category,
                 "configured": not env_locked, "kb_root": resolve_kb_root(final),
-                "markdown_count": len(list_kb_files(final))}
+                "markdown_count": markdown_count}
