@@ -191,8 +191,8 @@ def import_kb(upload, data_root, env_path, env_locked=False, write_env=None,
                     preserved = os.path.join(preserve, preserved_category)
                     if os.path.isdir(preserved):
                         markdown_count += len(list_kb_files(preserved))
-            tx.backup_final()
             try:
+                tx.backup_final()
                 tx.activate_staging(staging, staging_signature)
                 if category == "composite":
                     _restore_composite_categories(final, preserve)

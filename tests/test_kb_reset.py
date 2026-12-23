@@ -226,3 +226,81 @@ def test_reset_rejects_symlink_instead_of_deleting_target(tmp_path):
                               str(preserve_case / '.env'), write_env=envfile.write_env,
                               category='composite')
     assert _snapshot(outside) == before
+
+
+def test_reset_backup_before_move_failure_preserves_original(tmp_path, monkeypatch):
+    managed = tmp_path / 'private_kb' / 'diet'
+    managed.mkdir(parents=True)
+    (managed / 'a.md').write_text('旧副本', encoding='utf-8')
+    env = tmp_path / '.env'
+    original = b'KEEP=original\n'
+    env.write_bytes(original)
+    real_replace = kb_reset.os.replace
+
+    def fail_before_move(source, target):
+        if '.kb-reset-backup-' in target:
+            raise OSError('reset-backup-before-move')
+        return real_replace(source, target)
+
+    monkeypatch.setattr(kb_reset.os, 'replace', fail_before_move)
+    with pytest.raises(OSError, match='reset-backup-before-move'):
+        kb_reset.reset_kb(str(tmp_path), str(env), 'diet', write_env=envfile.write_env)
+    assert (managed / 'a.md').read_text(encoding='utf-8') == '旧副本'
+    assert env.read_bytes() == original
+    assert not list(tmp_path.glob('.kb-reset-backup-*'))
+
+
+def test_reset_backup_after_move_is_restored_with_original_error(tmp_path, monkeypatch):
+    managed = tmp_path / 'private_kb' / 'diet'
+    managed.mkdir(parents=True)
+    (managed / 'a.md').write_text('旧副本', encoding='utf-8')
+    env = tmp_path / '.env'
+    original = b'KEEP=original\n'
+    env.write_bytes(original)
+    real_replace = kb_reset.os.replace
+    triggered = []
+
+    def move_then_fail(source, target):
+        if '.kb-reset-backup-' in target:
+            real_replace(source, target)
+            triggered.append(target)
+            raise OSError('reset-backup-after-move')
+        return real_replace(source, target)
+
+    monkeypatch.setattr(kb_reset.os, 'replace', move_then_fail)
+    with pytest.raises(OSError, match='reset-backup-after-move'):
+        kb_reset.reset_kb(str(tmp_path), str(env), 'diet', write_env=envfile.write_env)
+    assert len(triggered) == 1
+    assert (managed / 'a.md').read_text(encoding='utf-8') == '旧副本'
+    assert env.read_bytes() == original
+    assert not list(tmp_path.glob('.kb-reset-backup-*'))
+
+
+def test_reset_backup_restore_failure_preserves_materials_and_chain(tmp_path, monkeypatch):
+    managed = tmp_path / 'private_kb' / 'diet'
+    managed.mkdir(parents=True)
+    (managed / 'a.md').write_text('旧副本', encoding='utf-8')
+    env = tmp_path / '.env'
+    original = b'KEEP=original\n'
+    env.write_bytes(original)
+    real_replace = kb_reset.os.replace
+
+    def fail_backup_and_restore(source, target):
+        if '.kb-reset-backup-' in source and target == str(managed):
+            raise OSError('reset-restore-failed')
+        if '.kb-reset-backup-' in target:
+            real_replace(source, target)
+            raise OSError('reset-backup-after-move')
+        return real_replace(source, target)
+
+    monkeypatch.setattr(kb_reset.os, 'replace', fail_backup_and_restore)
+    with pytest.raises(OSError) as caught:
+        kb_reset.reset_kb(str(tmp_path), str(env), 'diet', write_env=envfile.write_env)
+    message = str(caught.value)
+    assert 'reset-backup-after-move' in message
+    assert 'reset-restore-failed' in message
+    assert 'reset-backup-after-move' in str(caught.value.__cause__)
+    assert not managed.exists()
+    backups = list(tmp_path.glob('.kb-reset-backup-*'))
+    assert len(backups) == 1 and (backups[0] / 'a.md').is_file()
+    assert env.read_bytes() == original

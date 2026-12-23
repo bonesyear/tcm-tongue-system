@@ -27,8 +27,8 @@ def reset_kb(data_root, env_path, category, write_env=None):
         tx.validate_managed_paths()
         tx.snapshot_config()
         tx.prepare_config({env_key: final, disabled_key: "1"})
-        tx.backup_final()
         try:
+            tx.backup_final()
             tx.write_config(write_env, {env_key: final, disabled_key: "1"})
             tx.finish_success()
         except Exception as error:

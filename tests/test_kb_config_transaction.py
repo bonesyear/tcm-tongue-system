@@ -325,6 +325,96 @@ def test_cache_invalidation_failure_is_diagnostic_and_rolls_back(
     assert (tmp_path / ".env").read_bytes() == config_before
 
 
+def test_import_backup_before_move_failure_preserves_original(tmp_path, monkeypatch):
+    managed = tmp_path / "private_kb" / "diet"
+    managed.mkdir(parents=True)
+    (managed / "a.md").write_text("旧副本", encoding="utf-8")
+    env = tmp_path / ".env"
+    original = b"KEEP=original\n"
+    env.write_bytes(original)
+    real_replace = kb_import.os.replace
+
+    def fail_before_move(source, target):
+        if ".kb-backup-" in target:
+            raise OSError("backup-before-move")
+        return real_replace(source, target)
+
+    monkeypatch.setattr(kb_import.os, "replace", fail_before_move)
+    with pytest.raises(OSError, match="backup-before-move"):
+        _import(tmp_path, "diet")
+    assert (managed / "a.md").read_text(encoding="utf-8") == "旧副本"
+    assert env.read_bytes() == original
+    assert not list(tmp_path.glob(".kb-backup-*"))
+    assert not list(tmp_path.glob(".kb-failed-*"))
+    assert not list(tmp_path.glob(".kb-staging/*"))
+    assert not list(tmp_path.glob(".kb-preserve-*"))
+
+
+def test_import_backup_after_move_is_restored_with_original_error(tmp_path, monkeypatch):
+    managed = tmp_path / "private_kb" / "diet"
+    managed.mkdir(parents=True)
+    (managed / "a.md").write_text("旧副本", encoding="utf-8")
+    env = tmp_path / ".env"
+    original = b"KEEP=original\n"
+    env.write_bytes(original)
+    real_replace = kb_import.os.replace
+    triggered = []
+
+    def move_then_fail(source, target):
+        if ".kb-backup-" in target:
+            real_replace(source, target)
+            triggered.append(target)
+            raise OSError("backup-after-move")
+        return real_replace(source, target)
+
+    monkeypatch.setattr(kb_import.os, "replace", move_then_fail)
+    with pytest.raises(OSError, match="backup-after-move"):
+        kb_import.import_kb(io.BytesIO(_zip_bytes("diet", "new.md", "新内容")),
+                            str(tmp_path), str(env), write_env=envfile.write_env,
+                            category="diet")
+    assert len(triggered) == 1
+    assert (managed / "a.md").read_text(encoding="utf-8") == "旧副本"
+    assert env.read_bytes() == original
+    assert not list(tmp_path.glob(".kb-backup-*"))
+    assert not list(tmp_path.glob(".kb-failed-*"))
+    assert not list(tmp_path.glob(".kb-staging/*"))
+    assert not list(tmp_path.glob(".kb-preserve-*"))
+
+
+def test_import_backup_restore_failure_preserves_all_materials_and_chain(
+        tmp_path, monkeypatch):
+    managed = tmp_path / "private_kb"
+    (managed / "diet").mkdir(parents=True)
+    (managed / "diet" / "a.md").write_text("旧副本", encoding="utf-8")
+    env = tmp_path / ".env"
+    original = b"KEEP=original\n"
+    env.write_bytes(original)
+    real_replace = kb_import.os.replace
+
+    def fail_backup_and_restore(source, target):
+        if ".kb-backup-" in source and target == str(managed):
+            raise OSError("restore-failed")
+        if target.startswith(str(tmp_path / ".kb-backup-")):
+            real_replace(source, target)
+            raise OSError("backup-after-move")
+        return real_replace(source, target)
+
+    monkeypatch.setattr(kb_import.os, "replace", fail_backup_and_restore)
+    with pytest.raises(OSError) as caught:
+        kb_import.import_kb(io.BytesIO(_zip_bytes("composite", "new.md", "新内容")),
+                            str(tmp_path), str(env), write_env=envfile.write_env,
+                            category="composite")
+    message = str(caught.value)
+    assert "backup-after-move" in message and "restore-failed" in message
+    assert "backup-after-move" in str(caught.value.__cause__)
+    assert not managed.exists()
+    backups = list(tmp_path.glob(".kb-backup-*"))
+    assert len(backups) == 1 and (backups[0] / "diet" / "a.md").is_file()
+    assert len(list(tmp_path.glob(".kb-staging/*"))) == 1
+    assert len(list(tmp_path.glob(".kb-preserve-*"))) == 1
+    assert env.read_bytes() == original
+
+
 def _spawn_import_failure(code_root, data_root, env_path, package, queue):
     import sys
     import time

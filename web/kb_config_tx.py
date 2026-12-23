@@ -139,22 +139,18 @@ class _KbTransaction:
                 return
 
     def restore_directory(self):
-        if self.operation == "import":
-            if self.directory_state == "active":
-                if os.path.lexists(self.final):
-                    self.replace(self.final, self.failed)
-                if self.has_previous:
-                    self.replace(self.backup, self.final)
-            elif self.has_previous:
-                if os.path.lexists(self.final):
-                    raise OSError(f"目录补偿冲突，意外目标保留: {self.final}；"
-                                  f"旧副本保留在 {self.backup}")
-                self.replace(self.backup, self.final)
-        elif self.has_previous:
+        if self.operation == "import" and self.directory_state == "active":
             if os.path.lexists(self.final):
-                raise OSError(f"目录补偿冲突，竞争目录保留: {self.final}；"
-                              f"旧副本保留在 {self.backup}")
-            self.replace(self.backup, self.final)
+                self.replace(self.final, self.failed)
+            if os.path.exists(self.backup):
+                self.replace(self.backup, self.final)
+        else:
+            backup_exists = os.path.exists(self.backup)
+            if backup_exists and os.path.lexists(self.final):
+                raise OSError(f"目录补偿冲突，final 与 backup 同时存在，保留双方: "
+                              f"{self.final}；{self.backup}")
+            if backup_exists:
+                self.replace(self.backup, self.final)
         self.directory_state = "rolled_back"
         self.cache_dirty = True
 
