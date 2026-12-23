@@ -42,6 +42,7 @@ import llm_client
 import local_report
 import mdmini
 import records_store
+import report_store
 import time_utils
 import trends_store
 import wizard_store
@@ -507,16 +508,15 @@ def create_app(env_file: str | None = None,
             return jsonify({"ok": False,
                             "error": "辨证模型已在设置页关闭（本地速览模式）"}), 400
         from src.retrieval import KB_CATEGORY_DEFS, kb_category_root
-        result = trends_store.generate_and_store_report(
-            daily_dir, backup_dir, date,
-            lambda: {"model": cfg("LLM_MODEL"), "base_url": cfg("LLM_BASE_URL"),
-                     "api_key": cfg("LLM_API_KEY"),
-                     "max_tokens": cfg("LLM_MAX_TOKENS"),
-                     "timeout": cfg("LLM_TIMEOUT"),
-                     "kb_root": cfg("TCM_KB_ROOT") or None,
-                     "kb_cache_root": kb_cache_root,
-                     "kb_roots": {category: kb_category_root(category, kb_cfg)
-                                  for category in KB_CATEGORY_DEFS}},
+        config = {"model": cfg("LLM_MODEL"), "base_url": cfg("LLM_BASE_URL"),
+                  "api_key": cfg("LLM_API_KEY"),
+                  "max_tokens": cfg("LLM_MAX_TOKENS"), "timeout": cfg("LLM_TIMEOUT"),
+                  "kb_root": cfg("TCM_KB_ROOT") or None,
+                  "kb_cache_root": kb_cache_root,
+                  "kb_roots": {category: kb_category_root(category, kb_cfg)
+                               for category in KB_CATEGORY_DEFS}}
+        result = report_store.generate_and_store_report(
+            daily_dir, backup_dir, date, config,
             timezone_name=cfg("TCM_TIMEZONE") or None)
         return jsonify(result), (200 if result["ok"]
                                  else 409 if result.get("in_progress") else 400)

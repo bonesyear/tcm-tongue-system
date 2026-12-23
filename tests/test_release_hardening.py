@@ -6,6 +6,7 @@ import threading
 import pytest
 
 import envfile
+import report_store
 import trends_store
 from app import create_app
 
@@ -132,7 +133,7 @@ def test_report_lock_releases_after_failure(tmp_path, monkeypatch):
 
 def test_report_in_progress_maps_to_409(client, monkeypatch):
     client.post("/demo")
-    monkeypatch.setattr(trends_store, "generate_and_store_report",
+    monkeypatch.setattr(report_store, "generate_and_store_report",
                         lambda *args, **kwargs: {"ok": False, "in_progress": True,
                                                  "error": "生成中"})
     response = client.post("/record/2026-06-25/report")

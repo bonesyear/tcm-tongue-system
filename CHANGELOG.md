@@ -4,6 +4,15 @@
 
 ## v1.21.0（GB/T 46939—2025 独立体质评估与食养衔接，2026-11-18）
 
+### 辨证报告生成流水线深化（同版本后续重构，2026-12-23）
+
+- 按 [Issue #4](https://github.com/bonesyear/tcm-tongue-system/issues/4) 保留 `report_store.generate_and_store_report()` 与既有 dict 响应，内部整理为同路径记录快照、一次配置物化、证据快照、模型准备与调用、解析和医学安全校验、失败收尾及条件提交。生产路由直接调用核心并传同次请求物化字典；旧 callable、三元组、`kb_references` 和 `trends_store` 转发不变。可选 `llm_chat` 仅供测试注入，默认在调用时解析 `llm_client.chat`，未新增 Pipeline、第二门面或 Protocol。
+- 同日第二请求立即 409、异常后释放锁，不同日期可并行；模型期间不持目录写锁，最终按最初 `record_version` 条件写回。修复二次选档造成的内容／版本漂移和纯空白原文误隔离；非空白坏原文继续有界隔离，网络失败、空原文、截断与提交冲突不建目录，隔离失败保留原错误。模型旧饮食字段仍被忽略，`diet_external=True`、用途指纹与旧报告兼容不变；未增加模型结束后的指纹复核，也未改变备份来源。
+- 新增 **23 项**黄金、配置、并发和失败表征，相关聚焦 **220 passed**。隔离真实路由与浏览器验证成功、`#record-report`、同日并发 409（模型只调用一次）、模型期竞争冲突 409、坏原文一份隔离，以及网络／空原文／冲突／隔离异常不误建文件；1280px 为 1265/1280，390px 为 390/390，无横向溢出或未捕获 JavaScript 异常，控制台只有预期 400／409 资源提示。临时 Cookie、页面、服务和合成目录已清理。
+- 独立复验返修：在记录快照的任何选档、读取、配置和模型调用前复用 `date_utils.parse_date()`，非法日期恢复为 `{"ok": False, "error": "记录解析失败"}`，配置 callable、模型、备份和隔离均不执行，原文件不变；合法文件名与内部日期不一致仍告警并按文件名处理。指定复现脚本确认 `new_model_call_count=0`，不再依赖存量 warning 放行。
+- 真实路由测试仅在 `test_real_route_preserves_success_and_pending_json` 内通过 `time_utils.today` 注入 `datetime.date(2026, 12, 21)`，成功提交后继续验证 pending JSON；生产 `_wizard_date`、草稿恢复窗口、共享 DATE 和报告实现不变。
+- 返修后新增表征共 **25 项**，指定聚焦 **251 passed**；全量 **1469 passed、1 skipped**（130.11s），唯一跳过为既有 Windows 符号链接权限用例，`git diff --check` 通过。
+
 ### 统一记录证据检索边界（同版本后续重构，2026-12-21）
 
 - 按 [Issue #3](https://github.com/bonesyear/tcm-tongue-system/issues/3) 在 `web/kb_evidence.py` 新增 `retrieve_record_evidence()` 与现有字典结果的 `EvidenceRef` 类型说明，默认报告和独立饮食视图分别使用封闭的 `report`／`diet` 用途。报告锚词映射只有一份；旧 `kb_references`、`retrieve_refs` 注入参数、私有检索函数、缓存、原始正则接口、报告指纹与写入规则均不变。
