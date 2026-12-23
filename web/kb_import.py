@@ -8,9 +8,9 @@ import shutil
 import stat
 import sys
 import time
-import uuid
 import zipfile
 
+from io_utils import write_lock
 from src.retrieval import invalidate_kb_caches
 from src.retrieval.kb_paths import resolve_kb_root
 from src.retrieval.synonym_loader import load_map
@@ -118,13 +118,6 @@ def _validate_manifest(staging, category):
         raise ValueError(f"kb.yaml 类别必须为 {category}")
 
 
-def _restore_directory(final, backup, failed, has_previous):
-    if os.path.lexists(final):
-        os.replace(final, failed)
-    if has_previous:
-        os.replace(backup, final)
-
-
 def _preserve_composite_categories(staging, final, preserve):
     from src.retrieval import KB_CATEGORY_DEFS
     for category in KB_CATEGORY_DEFS:
@@ -146,97 +139,80 @@ def _restore_composite_categories(final, preserve):
 def import_kb(upload, data_root, env_path, env_locked=False, write_env=None,
               category="composite"):
     """完整校验后替换指定类别的导入副本，不修改其他类别或外部原库。"""
-    from src.retrieval.kb_status import kb_env_key
+    import envfile
+    from kb_config_tx import _KbTransaction
+    from src.retrieval.kb_status import kb_disabled_key, kb_env_key
     env_key = kb_env_key(category)
     data = upload.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise ValueError("ZIP 文件超过 8 MiB 上限")
+    if write_env is None:
+        write_env = envfile.write_env
     data_root = os.path.abspath(data_root)
-    final = os.path.join(data_root, "private_kb") if category == "composite" \
-        else os.path.join(data_root, "private_kb", category)
-    if os.path.lexists(final) and (not os.path.isdir(final) or os.path.islink(final)):
-        raise ValueError("导入副本路径必须是普通目录")
-    staging_root = os.path.join(data_root, ".kb-staging")
-    os.makedirs(staging_root, exist_ok=True)
-    identity = uuid.uuid4().hex
-    staging = os.path.join(staging_root, identity)
-    backup = os.path.join(data_root, f".kb-backup-{identity}")
-    failed = os.path.join(data_root, f".kb-failed-{identity}")
-    preserve = os.path.join(data_root, f".kb-preserve-{identity}")
-    os.makedirs(staging)
-    try:
+    with write_lock(os.path.dirname(os.path.abspath(env_path))):
+        tx = _KbTransaction(data_root, os.path.abspath(env_path), category, "import",
+                            os.replace, shutil.rmtree, invalidate_kb_caches)
+        if not env_locked:
+            tx.snapshot_config()
+        final = tx.final
+        if os.path.lexists(final) and (not os.path.isdir(final) or os.path.islink(final)):
+            raise ValueError("导入副本路径必须是普通目录")
+        staging_root = os.path.join(data_root, ".kb-staging")
+        os.makedirs(staging_root, exist_ok=True)
+        staging = os.path.join(staging_root, tx.identity)
+        preserve = tx.preserve
+        os.makedirs(staging)
         try:
-            archive = io.BytesIO(data)
-            if not zipfile.is_zipfile(archive):
-                raise ValueError("请上传有效的 ZIP 文件")
-            archive.close()
-            count = _extract(data, staging)
-            map_path = os.path.join(staging, "synonym_map.yaml")
-            if os.path.isfile(map_path):
-                load_map(map_path)
-            _validate_manifest(staging, category)
-        except (zipfile.BadZipFile, UnicodeError) as error:
-            raise ValueError(f"知识库 ZIP 或文本编码无效: {error}") from error
+            try:
+                archive = io.BytesIO(data)
+                if not zipfile.is_zipfile(archive):
+                    raise ValueError("请上传有效的 ZIP 文件")
+                archive.close()
+                count = _extract(data, staging)
+                map_path = os.path.join(staging, "synonym_map.yaml")
+                if os.path.isfile(map_path):
+                    load_map(map_path)
+                _validate_manifest(staging, category)
+            except (zipfile.BadZipFile, UnicodeError) as error:
+                raise ValueError(f"知识库 ZIP 或文本编码无效: {error}") from error
 
-        os.makedirs(os.path.dirname(final), exist_ok=True)
-        if category == "composite":
-            _preserve_composite_categories(staging, final, preserve)
-        has_previous = os.path.exists(final)
-        if has_previous:
-            os.replace(final, backup)
-        try:
-            for attempt in range(4):
-                try:
-                    os.replace(staging, final)
-                except PermissionError as error:
-                    print(f"[kb-import] 目录激活第 {attempt + 1}/4 次失败: {error}",
-                          file=sys.stderr)
-                    if attempt == 3:
-                        raise
-                    time.sleep(0.05 * (2 ** attempt))
-                else:
-                    break
+            os.makedirs(os.path.dirname(final), exist_ok=True)
             if category == "composite":
-                _restore_composite_categories(final, preserve)
+                _preserve_composite_categories(staging, final, preserve)
+            tx.backup_final()
+            try:
+                for attempt in range(4):
+                    try:
+                        tx.replace(staging, final)
+                    except PermissionError as error:
+                        print(f"[kb-import] 目录激活第 {attempt + 1}/4 次失败: {error}",
+                              file=sys.stderr)
+                        if attempt == 3:
+                            raise
+                        time.sleep(0.05 * (2 ** attempt))
+                    else:
+                        break
+                tx.directory_state = "active"
+                tx.cache_dirty = True
+                if category == "composite":
+                    _restore_composite_categories(final, preserve)
+            except Exception:
+                tx.restore_directory()
+                raise
         except Exception:
-            _restore_directory(final, backup, failed, has_previous)
+            shutil.rmtree(staging, ignore_errors=True)
+            shutil.rmtree(preserve, ignore_errors=True)
             raise
-    except Exception:
-        shutil.rmtree(staging, ignore_errors=True)
         shutil.rmtree(preserve, ignore_errors=True)
-        raise
-    shutil.rmtree(preserve, ignore_errors=True)
 
-    if not env_locked:
-        from kb_config_tx import read_config_bytes, restore_config_bytes
-        from src.retrieval.kb_status import kb_disabled_key
-        previous_config = read_config_bytes(env_path)
-        updates = {env_key: final, kb_disabled_key(category): ""}
-        try:
-            write_env(env_path, updates)
-        except Exception as error:
-            config_rollback_error = None
+        if not env_locked:
+            updates = {env_key: final, kb_disabled_key(category): ""}
             try:
-                restore_config_bytes(env_path, previous_config)
-            except Exception as rollback_error:
-                config_rollback_error = rollback_error
-            try:
-                _restore_directory(final, backup, failed, has_previous)
-            except OSError as restore_error:
-                raise OSError(
-                    f"配置写回及导入副本恢复均失败: {restore_error}；"
-                    f"旧副本: {backup}；新副本: {failed}") from restore_error
-            invalidate_kb_caches(final)
-            if config_rollback_error is not None:
-                raise OSError(
-                    f"{env_key} 写回失败，且配置回滚失败: {config_rollback_error}；"
-                    "目录已恢复，请检查 .env 实际内容") from error
-            return {"ok": False, "root": final, "category": category,
-                    "error": f"{env_key} 写回失败，已恢复原导入状态: {error}"}
-    if has_previous:
-        shutil.rmtree(backup)
-    invalidate_kb_caches(final)
-    from src.retrieval.grep_search import list_kb_files
-    return {"ok": True, "root": final, "count": count, "category": category,
-            "configured": not env_locked, "kb_root": resolve_kb_root(final),
-            "markdown_count": len(list_kb_files(final))}
+                tx.write_config(write_env, updates)
+            except Exception as error:
+                return tx.rollback(error)
+        tx.finish_success()
+        from src.retrieval.grep_search import list_kb_files
+        return {"ok": True, "root": final, "count": count, "category": category,
+                "configured": not env_locked, "kb_root": resolve_kb_root(final),
+                "markdown_count": len(list_kb_files(final))}

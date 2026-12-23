@@ -54,6 +54,39 @@ def _import(client, category):
     }, content_type='multipart/form-data')
 
 
+def test_direct_reset_acquires_env_lock(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    import io_utils
+    events = []
+    original_lock = io_utils.write_lock
+
+    @contextmanager
+    def observed_lock(directory):
+        events.append(os.path.abspath(directory))
+        with original_lock(directory):
+            yield
+
+    monkeypatch.setattr(kb_reset, 'write_lock', observed_lock)
+    result = kb_reset.reset_kb(str(tmp_path), str(tmp_path / '.env'), 'diet',
+                               write_env=envfile.write_env)
+    assert result['ok'] is True
+    assert events[0] == str(tmp_path)
+
+
+def test_config_snapshot_failure_precedes_reset_directory_changes(tmp_path, monkeypatch):
+    import kb_config_tx
+    managed = tmp_path / 'private_kb' / 'diet'
+    managed.mkdir(parents=True)
+    (managed / 'a.md').write_text('旧副本', encoding='utf-8')
+    monkeypatch.setattr(kb_config_tx, 'read_config_bytes',
+                        lambda path: (_ for _ in ()).throw(OSError('合成配置读取失败')))
+    with pytest.raises(OSError, match='合成配置读取失败'):
+        kb_reset.reset_kb(str(tmp_path), str(tmp_path / '.env'), 'diet',
+                          write_env=envfile.write_env)
+    assert (managed / 'a.md').read_text(encoding='utf-8') == '旧副本'
+    assert not list(tmp_path.glob('.kb-reset-backup-*'))
+
+
 def test_composite_reset_is_not_supported(tmp_path):
     with pytest.raises(ValueError, match='未知知识库类别'):
         kb_reset.reset_kb(str(tmp_path), str(tmp_path / '.env'), 'composite',
