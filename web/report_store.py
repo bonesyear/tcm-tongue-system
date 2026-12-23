@@ -607,6 +607,9 @@ class _RecordSnapshot:
 
 
 def _load_record_snapshot(daily_dir, date_str):
+    from date_utils import parse_date
+    if parse_date(date_str) is None:
+        return _RecordSnapshot("", None, {}, None)
     filepath = records_store.select_daily_file(daily_dir, date_str)
     if not filepath:
         return None

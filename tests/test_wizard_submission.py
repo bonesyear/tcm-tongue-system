@@ -303,6 +303,9 @@ def test_merge_rejects_dismissal_of_untouched_old_danger(tmp_path):
 def test_real_route_preserves_success_and_pending_json(tmp_path, monkeypatch):
     env = tmp_path / "synthetic.env"
     env.write_text("VISION_DISABLED=1\nLLM_DISABLED=1\n", encoding="utf-8")
+    import time_utils
+    monkeypatch.setattr(time_utils, "today",
+                        lambda name=None: datetime.date(2026, 12, 21))
     application = create_app(env_file=str(env), data_root=str(tmp_path))
     application.config["TESTING"] = True
     client = application.test_client()

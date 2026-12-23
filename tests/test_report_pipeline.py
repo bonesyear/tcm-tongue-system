@@ -369,6 +369,46 @@ def test_record_snapshot_uses_selected_path_for_content_and_version(
     assert saved["diagnosis"]["report"]["markdown"] == "# 合成流水线报告"
 
 
+def test_invalid_date_is_rejected_before_selection_config_and_side_effects(
+        tmp_path, monkeypatch):
+    daily, backup, _, config = _case(tmp_path)
+    date = "2026-99-99"
+    path = daily / f"{date}_analysis.json"
+    path.write_text(json.dumps({"date": date, "observations": {}},
+                              ensure_ascii=False), encoding="utf-8")
+    before = path.read_bytes()
+    selector = Mock(wraps=report_store.records_store.select_daily_file)
+    monkeypatch.setattr(report_store.records_store, "select_daily_file", selector)
+    config_source = Mock(return_value=config)
+    chat = Mock(return_value=_payload())
+
+    result = _generate(daily, backup, config_source, chat, date=date)
+
+    assert result == {"ok": False, "error": "记录解析失败"}
+    selector.assert_not_called()
+    config_source.assert_not_called()
+    chat.assert_not_called()
+    assert path.read_bytes() == before
+    assert not backup.exists()
+    assert not (tmp_path / "records" / "_report_failures").exists()
+
+
+def test_valid_filename_with_mismatched_internal_date_keeps_existing_semantics(
+        tmp_path, capsys):
+    daily, backup, path, config = _case(tmp_path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["date"] = "2020-01-01"
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    chat = Mock(return_value=_payload())
+
+    result = _generate(daily, backup, config, chat)
+
+    assert result["ok"] is True
+    assert json.loads(path.read_text(encoding="utf-8"))["date"] == DATE
+    assert "按文件名 2026-12-21 读取" in capsys.readouterr().err
+    chat.assert_called_once()
+
+
 def test_production_route_calls_core_with_materialized_config(tmp_path, monkeypatch):
     from app import create_app
     import trends_store
