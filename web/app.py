@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import hmac
 import ipaddress
 import json
 import math
@@ -23,7 +22,6 @@ import secrets
 import threading
 import sys
 import tempfile
-from urllib.parse import urlsplit
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _p in (_REPO_ROOT, os.path.join(_REPO_ROOT, "scripts"),
@@ -114,73 +112,11 @@ def create_app(env_file: str | None = None,
             return candidate.isoformat()
         return None
 
-    def _host_name(value):
-        try:
-            parsed = urlsplit("//" + value.strip())
-            parsed.port
-        except ValueError:
-            return ""
-        if parsed.path or parsed.query or parsed.fragment \
-                or parsed.username is not None or parsed.password is not None:
-            return ""
-        return parsed.hostname.rstrip(".") if parsed.hostname else ""
-
     def is_lan_host(value):
         try:
             return not ipaddress.ip_address(value).is_loopback
         except ValueError:
             return False
-
-    def allowed_hosts():
-        hosts = {"127.0.0.1", "localhost", "::1"}
-        configured = app.config.get("BOUND_HOST") or cfg("WEB_HOST", "127.0.0.1")
-        if configured == "localhost":
-            hosts.add("localhost")
-        try:
-            address = ipaddress.ip_address(configured)
-            if not address.is_loopback:
-                hosts.add(address.compressed)
-        except ValueError:
-            pass
-        if is_lan_host(configured):
-            lan_ip = _lan_ip()
-            if lan_ip:
-                hosts.add(lan_ip)
-        return hosts
-
-    def origin_allowed(value):
-        try:
-            parsed = urlsplit(value)
-            parsed.port
-        except ValueError:
-            return False
-        return (parsed.scheme == request.scheme
-                and not parsed.username and not parsed.password
-                and parsed.netloc.lower().rstrip(".")
-                    == request.host.lower().rstrip(".")
-                and _host_name(parsed.netloc) in allowed_hosts())
-
-    def is_local() -> bool:
-        if request.headers.get("X-Forwarded-For"):
-            return False
-        try:
-            address = ipaddress.ip_address(request.remote_addr)
-        except ValueError:
-            return False
-        mapped = getattr(address, "ipv4_mapped", None)
-        return (mapped or address).is_loopback
-
-    def has_session():
-        return request.cookies.get("boot_ack") == boot_token or has_admin_session()
-
-    def has_admin_session():
-        return admin_sessions.is_valid(request.cookies.get("admin_session"))
-
-    def provided_token():
-        payload = request.get_json(silent=True)
-        if isinstance(payload, dict):
-            return payload.get("admin_token")
-        return request.form.get("admin_token")
 
     class InvalidJSON(Exception):
         pass
@@ -192,19 +128,6 @@ def create_app(env_file: str | None = None,
         if not isinstance(payload, dict):
             raise InvalidJSON("请求体必须为 JSON 对象")
         return payload
-
-    def admin_token() -> str:
-        return cfg("WEB_ADMIN_TOKEN")
-
-    def has_valid_admin_token():
-        token = admin_token()
-        provided = provided_token()
-        return bool(token and isinstance(provided, str)
-                    and hmac.compare_digest(provided, token))
-
-    def admin_allowed() -> bool:
-        """本机直接放行；非回环需有效会话或管理口令。"""
-        return is_local() or has_admin_session() or has_valid_admin_token()
 
     def vision_configured() -> bool:
         return bool(cfg("VISION_API_KEY"))
@@ -261,63 +184,14 @@ def create_app(env_file: str | None = None,
             f"配置读取失败：{error}\n请将该文件转换为 UTF-8 后重启服务。\n",
             status=200, mimetype="text/plain; charset=utf-8")
 
-    def security_error(message):
-        if request.is_json:
-            return jsonify({"ok": False, "error": message,
-                            "errors": [message]}), 403
-        return message, 403
-
-    @app.before_request
-    def security_guard():
-        if _host_name(request.host) not in allowed_hosts():
-            return security_error("请求被拒绝：主机名不受信任")
-        if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
-            return None
-        fetch_site = request.headers.get("Sec-Fetch-Site")
-        if fetch_site == "cross-site":
-            return security_error("请求被拒绝：跨站操作")
-        origin = request.headers.get("Origin") or request.headers.get("Referer")
-        # Origin:null 不能直接信任；仅接受浏览器明确标记的 same-origin。
-        metadata_same_origin = origin == "null" and fetch_site == "same-origin"
-        if origin and not metadata_same_origin and not origin_allowed(origin):
-            return security_error("请求被拒绝：来源不受信任")
-        if not origin and not metadata_same_origin:
-            if request.endpoint == "welcome_ack":
-                return security_error("请求被拒绝：缺少同源信息")
-            if not has_session():
-                return security_error("请求被拒绝：缺少同源信息或有效会话")
-        return None
-
-    @app.before_request
-    def require_boot_ack():
-        # guide 是只读公开文档且被 welcome 页引用，必须在门禁之外；
-        # login/logout 保留专用会话入口，其余设置页及配置操作都先确认 welcome。
-        settings_endpoints = {"settings", "settings_save", "settings_toggle",
-                              "settings_kb_import", "settings_kb_mode", "settings_kb_reset",
-                              "settings_logout"}
-        if request.endpoint in ("welcome", "welcome_ack", "license_text", "settings_login",
-                                "guide", "guide_doc", "guide_images", "kb_authoring_download",
-                                "static"):
-            return None
-        if request.cookies.get("boot_ack") != boot_token:
-            return redirect("/welcome")
-        if not is_local() and not admin_allowed() \
-                and request.endpoint not in settings_endpoints:
-            if request.is_json:
-                return jsonify({"ok": False, "error": "无权限：需管理口令或有效会话"}), 403
-            return redirect(url_for("settings", welcome=1))
-        return None
-
-    @app.after_request
-    def security_headers(resp):
-        resp.headers["X-Frame-Options"] = "DENY"
-        resp.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
-        resp.headers["X-Content-Type-Options"] = "nosniff"
-        # Chrome 在 no-referrer 下会把局域网原生表单 POST 的 Origin 序列化为 null；
-        # same-origin 保留同源表单校验信息，同时禁止跨站请求携带 Referer。
-        resp.headers["Referrer-Policy"] = "same-origin"
-        resp.headers["Vary"] = "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site"
-        return resp
+    from request_security import register_request_security
+    security = register_request_security(
+        app, cfg=cfg, boot_token=boot_token,
+        admin_sessions=admin_sessions, lan_ip=lambda: _lan_ip())
+    is_local = security.is_local
+    has_admin_session = security.has_admin_session
+    has_valid_admin_token = security.has_valid_admin_token
+    admin_allowed = security.admin_allowed
 
     @app.context_processor
     def inject_flags():

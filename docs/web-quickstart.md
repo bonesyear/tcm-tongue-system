@@ -155,6 +155,8 @@ Cookie 同时设置 `Max-Age=86400`、`Path=/`、HttpOnly、SameSite=Strict，HT
 直接启动使用 HTTP，不提供传输加密，请只在可信局域网使用，不要直接暴露到公网。
 welcome 的确认不是身份验证，与管理会话完全分离。
 
+所有请求先检查 Host 白名单，再检查写请求来源、welcome 和远程私有内容访问；公开指南、许可和静态资源只豁免后两类身份检查，不豁免 Host 与写来源校验。写请求的 Origin 优先于 Referer，scheme、Host 和端口须一致，拒绝内嵌凭据的来源；`Origin:null` 只有同时带 `Sec-Fetch-Site:same-origin` 才可接受。两者都缺失时，只有已确认 welcome 或已有管理会话的请求可按兼容路径继续，不能仅凭表单中的口令放行。登录入口可以先于 welcome 使用；注销须先完成 welcome，但过期或无会话也可使用。回环访问同样不能绕过 Host、同源和 welcome。上述固定策略由 `web/request_security.py` 统一实现，应用原有页面鉴权和管理会话存储不变。
+
 ## 八、数据都在哪
 
 | 内容 | 位置 |
