@@ -179,6 +179,12 @@
   `lifecycle_store.py` 仅属于 Web 层，路径为 `web/lifecycle_store.py`。
   知识库路由在 `web/kb_routes.py`；候选检索在 `web/kb_evidence.py`；统一视图生命周期在
   `web/kb_view.py`；报告生成在 `web/report_store.py`；`web/trends_store.py` 只保留周报实现和兼容转发。
+- 请求门禁集中在 `web/request_security.py` 的 `register_request_security()`；`create_app()` 保留
+  `security_guard → require_boot_ack` 注册顺序，并接回 `is_local`、`has_admin_session`、
+  `has_valid_admin_token`、`admin_allowed` 四个谓词，保持回环／会话／口令的惰性短路。
+  内部按 Host、写来源、welcome、远程私有访问四段固定策略组织，`lan_ip=lambda: _lan_ip()` 延迟解析。
+  公开文档和静态资源也只豁免 welcome 与管理认证；Origin 优先于 Referer，`Origin:null` 仅配
+  `Sec-Fetch-Site:same-origin` 接受，缺少两者时仅凭请求体口令不得放行。
 - Web 所有请求先校验 Host；写请求要求与当前请求同源，或凭有效会话兼容传统浏览器；
   `/welcome` POST 测试需加 `Origin: http://localhost`。局域网口令只走
   `/settings/login` POST，勿放入 URL/JS；非回环无口令配置必须拒绝。

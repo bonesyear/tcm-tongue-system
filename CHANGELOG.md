@@ -4,6 +4,13 @@
 
 ## v1.21.0（GB/T 46939—2025 独立体质评估与食养衔接，2026-11-18）
 
+### Web 请求门禁与管理认证边界整理（同版本后续重构，2026-12-24）
+
+- 按 [Issue #6](https://github.com/bonesyear/tcm-tongue-system/issues/6) 新增 `web/request_security.py`，以 `register_request_security()` 收拢 Host、写来源、welcome、远程私有访问四段固定策略，并向应用接回本机、管理会话、管理口令和管理访问四个谓词。保留 `security_guard → require_boot_ack` 注册顺序、LAN IP 延迟解析和回环／会话／口令的惰性短路，未新增请求事实对象、规则注册表或 WSGI 中间件。
+- Host 白名单仍首先执行；Origin 优先于 Referer，`Origin:null` 仅限明确 same-origin，缺少两者时不得仅凭请求体口令放行。公开文档和静态资源只豁免 welcome 与管理认证；登录可先确认须知，注销须先完成 welcome 但接受过期或无会话。管理会话不替代 welcome，回环不绕过 Host、同源和 welcome。会话生命周期、Cookie、登录／注销实现、`AdminSessionStore`、`kb_routes`、`server.py`、HTML／JSON 错误差异和安全响应头均保持不变，未新增 HSTS、CORS 或缓存头。
+- 新增 **35 项**黄金、顺序、短路及副作用表征；既有安全组合 **121 passed**，聚焦合计 **156 passed**。最终全量 **1530 passed、1 skipped**（139.46s），唯一跳过为既有 Windows 符号链接权限用例。
+- 隔离真实 HTTP 与 Chrome DevTools 验证公开文档、welcome、错误口令、登录、合成记录访问、兼容口令写、重新登录、注销、重复注销、精确过期及无会话注销；恶意 Host 与只有请求体口令的真实写请求均为 403，合成配置未被修改。公开文档、重定向和拒绝响应的安全头逐值一致；1280px 为 1265/1280，390px 移动视口为 390/390，无横向溢出、未捕获 JavaScript 异常或外部资源。临时 Cookie、页面、服务和合成运行目录已清理。
+
 ### 知识库导入、重置与配置事务深化（同版本后续修复，2026-12-23）
 
 - 按 [Issue #5](https://github.com/bonesyear/tcm-tongue-system/issues/5) 在 `web/kb_config_tx.py` 统一私有 `_KbTransaction`。阶段 A 保持公开签名、dict、路由状态码和旧 monkeypatch seam，锁下沉到导入／重置入口，配置快照前移，默认 writer 在调用时解析，路由继续传 `env_lock` 并复用可重入目录锁。未新增服务端口或事务框架。
